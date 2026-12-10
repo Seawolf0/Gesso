@@ -20,11 +20,15 @@
    * `total_scores` adds computed_current_score/grade to the enrollment;
    * `current_grading_period_scores` adds the current_period_* variants.
    * Canvas omits scores when the course hides final grades.
+   * `tabs` adds each course's navigation tabs (the same shape as GET
+   * …/courses/:id/tabs), which is how Gesso finds tools like Panopto without a
+   * request per course. The include is described in the docs but missing from
+   * their allowed-values list; verified live on ELMS (Dec 2026).
    */
   function getCourses() {
     return getAll('/api/v1/courses', {
       enrollment_state: 'active',
-      'include[]': ['total_scores', 'current_grading_period_scores', 'course_image', 'term', 'concluded', 'favorites'],
+      'include[]': ['total_scores', 'current_grading_period_scores', 'course_image', 'term', 'concluded', 'favorites', 'tabs'],
     });
   }
 
@@ -147,6 +151,18 @@
   /** GET /api/v1/courses/:id/files?search_term= — server-side name search across the course. */
   function searchFiles(/** @type {string} */ courseId, /** @type {string} */ term) {
     return getAll(`/api/v1/courses/${cid(courseId)}/files`, { search_term: term, sort: 'name' });
+  }
+
+  /**
+   * GET /api/v1/courses/:id/external_tools?include_parents=true&placement=course_navigation
+   * — the course-navigation tools available in the course, including ones
+   * installed for the whole school (that's what include_parents adds; without
+   * it a student sees an empty list). Used only for each tool's name and
+   * domain, to tell which navigation tab is Panopto. Students may read this
+   * (verified live, Dec 2026); a single tool's own endpoint returns 404 to them.
+   */
+  function getCourseNavTools(/** @type {string} */ courseId) {
+    return getAll(`/api/v1/courses/${cid(courseId)}/external_tools`, { include_parents: true, placement: 'course_navigation' });
   }
 
   /** All announcements for one course over the past `days`. */
@@ -347,7 +363,7 @@
   Gesso.api.canvas = {
     getSelf, getCourses, getColors, getDashboardPositions,
     getAssignmentGroups, getPlannerItems, getAnnouncements, getCalendarEvents,
-    getModules, getFolders, getFolderFiles, searchFiles, getCourseAnnouncements,
+    getModules, getFolders, getFolderFiles, searchFiles, getCourseAnnouncements, getCourseNavTools,
     getAssignment, getMySubmission, getDiscussionTopic, getPeerReviews,
     getPeriodAssignmentGroups, getGradingStandards,
     markTopicRead, setNickname, clearNickname, setCourseColor, setDashboardPositions,

@@ -11,11 +11,16 @@
  *   Grades          GPA scale (the Grades page's dialog)
  *   Courses         courses hidden from Gesso
  *   Canvas pages    Gesso button on/off, dark mode
+ *   Recordings      Panopto inside Gesso, or a card that opens it in a new tab
  *   Submitting      "Submit from Gesso" (file uploads; verified)
  *   Experimental    text and website-URL submission (not yet verified)
  *   Keyboard        shortcut list
  *   Data            clear cached data, reset settings
  *   About           version, tagline, the trademark disclaimer
+ *
+ * An "On this page" index at the top links to each section;
+ * `#/settings?section=<name>` (e.g. recordings) scrolls to that section and
+ * focuses its first control.
  */
 (() => {
   const { h } = Gesso.dom;
@@ -74,6 +79,58 @@
       h('p', { class: 'faint set-note' }, 'The moon button on each Canvas page turns dark mode on or off for that kind of page. Changes apply to open tabs right away.'));
   }
 
+  /**
+   * Recordings: two visible choices (not a menu), so "a card instead
+   * of the frame" can't be missed.
+   */
+  function recordingsPanel(/** @type {any} */ s) {
+    const mode = s.recordingsOpen === 'tab' ? 'tab' : 'gesso';
+    const choice = (/** @type {'gesso'|'tab'} */ value, /** @type {string} */ label, /** @type {string} */ hint) => {
+      const input = /** @type {HTMLInputElement} */ (h('input', { type: 'radio', name: 'set-recordings-open', value, 'data-fkey': `set-recordings:${value}` }));
+      input.checked = mode === value;
+      input.addEventListener('change', () => { if (input.checked) update({ recordingsOpen: value }); });
+      return h('label', { class: 'set-check' }, input, h('span', null, label, h('span', { class: 'set-hint' }, hint)));
+    };
+    return ui.panel({ title: 'Recordings', icon: 'video', id: 'set-recordings', subtitle: 'Panopto lecture recordings, in the Recordings tab of each course that has Panopto in Canvas.' },
+      h('fieldset', { class: 'set-group set-group--last' },
+        h('legend', { class: 'set-legend' }, 'Open recordings'),
+        choice('gesso', 'Inside Gesso', 'Panopto plays right in the Recordings tab, the way Canvas shows it.'),
+        choice('tab', 'In a new tab (show a card)', 'The Recordings tab shows a card with "Open Panopto in a new tab" instead of Panopto itself. Pick this if Panopto ever stays blank or asks you to sign in inside Gesso.')));
+  }
+
+  /** Sections, in page order, for the index and `?section=`. */
+  const SECTIONS = /** @type {[string, string][]} */ ([
+    ['appearance', 'Appearance'], ['dashboard', 'Dashboard'], ['grades', 'Grades'], ['courses', 'Courses'],
+    ['native', 'Canvas pages'], ['recordings', 'Recordings'], ['submit', 'Submitting'], ['experimental', 'Experimental'],
+    ['keys', 'Keyboard'], ['data', 'Data'], ['about', 'About'],
+  ]);
+
+  function sectionIndex() {
+    return h('nav', { class: 'set-index', 'aria-label': 'Settings sections' },
+      h('span', { class: 'set-index__label' }, 'On this page'),
+      SECTIONS.map(([id, label]) => h('a', { class: 'set-index__link', href: Gesso.router.href(`/settings?section=${id}`), 'data-fkey': `set-index:${id}` }, label)));
+  }
+
+  /** The `?section=` already scrolled to; cleared on every navigation so a repeat visit scrolls again. */
+  let revealed = '';
+  window.addEventListener('hashchange', () => { revealed = ''; });
+
+  /** Scroll to `?section=` and focus its first control, once per navigation (not on data refreshes). */
+  function revealSection(/** @type {HTMLElement} */ page) {
+    const section = Gesso.router.parse().query.get('section');
+    if (!section || revealed === section) return;
+    revealed = section;
+    // After the app has put the page in place (a timer, not rAF: rAF waits while a tab is hidden).
+    setTimeout(() => {
+      const panel = /** @type {HTMLElement|null} */ (page.querySelector(`#set-${CSS.escape(section)}`));
+      if (!panel) return;
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      panel.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+      const control = /** @type {HTMLElement|null} */ (panel.querySelector('input:checked, input, select, button, a[href]'));
+      control?.focus({ preventScroll: true });
+    }, 0);
+  }
+
   async function clearCache() {
     await Gesso.cache.clear();
     Gesso.overlays.toast('Cached data cleared. Reloading from Canvas…', { tone: 'info' });
@@ -86,7 +143,7 @@
     const dlg = Gesso.overlays.dialog({
       title: 'Reset settings?', class: 'dialog--narrow',
       body: h('div', { class: 'form' },
-        h('p', null, 'Theme (back to Gesso, dark), accent, course colors, density, default view, the due-soon window, the GPA scale, the Gesso button and Canvas-page dark mode go back to their defaults.'),
+        h('p', null, 'Theme (back to Gesso, dark), accent, course colors, density, default view, the due-soon window, the GPA scale, the Gesso button, Canvas-page dark mode and where recordings open go back to their defaults.'),
         h('p', { class: 'muted' }, 'Kept: your custom theme (pick it again in Appearance), hidden courses, GPA credits and exclusions, and everything saved in Canvas (nicknames, colors, to-dos, done and snoozed items).'),
         h('div', { class: 'form__actions' },
           h('span', { style: { flex: '1' } }),
@@ -102,7 +159,8 @@
     const gpaCustom = !!s.gpaScale;
     const isMac = /Mac/.test(navigator.platform || navigator.userAgent);
 
-    return h('div', { class: 'settings-page fade-in' },
+    const page = h('div', { class: 'settings-page fade-in' },
+      sectionIndex(),
       Gesso.themeEditor.appearancePanel(state),
       Gesso.themeEditor.customPanel(state),
 
@@ -135,6 +193,8 @@
 
       nativeDarkPanel(s),
 
+      recordingsPanel(s),
+
       ui.panel({ title: 'Submitting', icon: 'upload', id: 'set-submit' },
         row('Submit from Gesso',
           'Adds "Submit" to assignments that take file uploads. Files go through Canvas’s own upload, and Gesso only says "Submitted" once Canvas shows the new attempt with exactly your files. Off by default; "Submit in Canvas" always works.',
@@ -159,6 +219,8 @@
         h('p', null, h('strong', null, 'Gesso'), version ? ` ${version}` : '', ' · An unofficial dashboard for Canvas.'),
         h('p', { class: 'muted' }, DISCLAIMER)),
     );
+    revealSection(page);
+    return page;
   }
 
   Gesso.views = Gesso.views || {};

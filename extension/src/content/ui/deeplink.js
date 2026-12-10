@@ -17,16 +17,18 @@
  *   /courses/:id/modules…                 → /courses/:id/modules
  *   /courses/:id/files[/folder/…]         → /courses/:id/files[/:folderId when resolvable]
  *   /courses/:id/grades…                  → /courses/:id/grades
+ *   /courses/:id/external_tools/:toolId   → /courses/:id/recordings when that tool is the course's Panopto, else the overview
  *   /calendar → /calendar · /grades → /grades · /courses → /courses
  *   anything else                          → / (dashboard)
  */
 (() => {
   /**
    * @param {string} path      native pathname, e.g. "/courses/123/assignments/456"
-   * @param {{ hint?: string|null, data?: any, folders?: (courseId: string) => any[]|null }} [ctx]
+   * @param {{ hint?: string|null, data?: any, folders?: (courseId: string) => any[]|null, recordingsTool?: (course: any) => string|null }} [ctx]
+   *   recordingsTool: the course's Panopto tool id (Gesso.tools), if any
    * @returns {string} Gesso route path (without "#")
    */
-  function resolve(path, { hint = null, data = {}, folders } = {}) {
+  function resolve(path, { hint = null, data = {}, folders, recordingsTool } = {}) {
     const [pathOnly, search = ''] = String(path || '/').split('?');
     const query = new URLSearchParams(search);
     const p = pathOnly.replace(/\/+$/, '') || '/';
@@ -91,6 +93,10 @@
       }
       case 'grades':
         return `${base}/grades`;
+      case 'external_tools': {
+        const course = (data.courses || []).find((/** @type {any} */ c) => c.id === courseId);
+        return itemId && course && recordingsTool && recordingsTool(course) === itemId ? `${base}/recordings` : base;
+      }
       default:
         return base; // pages, syllabus, people… → course overview
     }

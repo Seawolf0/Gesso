@@ -1,8 +1,9 @@
 // @ts-check
 /**
  * Course workspace: header + tabs (Overview, Assignments, Modules, Files,
- * Announcements, Grades). Stateful per course so tab-local UI state (file
- * search, open announcements, sort) survives data refreshes.
+ * Recordings when the course has Panopto, Announcements, Grades). Stateful per
+ * course so tab-local UI state (file search, open announcements, sort, the
+ * Recordings frame) survives data refreshes.
  */
 (() => {
   const { h, replace } = Gesso.dom;
@@ -13,13 +14,17 @@
 
   const TABS = [
     ['overview', 'Overview'], ['assignments', 'Assignments'], ['modules', 'Modules'],
-    ['files', 'Files'], ['announcements', 'Announcements'], ['grades', 'Grades'],
+    ['files', 'Files'], ['recordings', 'Recordings'], ['announcements', 'Announcements'], ['grades', 'Grades'],
   ];
 
   /** @param {{ route: any }} ctx */
   function create({ route }) {
     const courseId = route.params.id;
     const el = h('div', { class: 'workspace fade-in' });
+    // Header + tabs re-render on every change; the panel element itself stays,
+    // so the Recordings frame inside it is never re-inserted (that would reload it).
+    const top = h('div', { class: 'workspace__top' });
+    const panelEl = h('div', { class: 'workspace__panel', role: 'region' });
     /** @type {any} */
     let appState = null;
 
@@ -102,6 +107,7 @@
       const subView = ['discussions', 'peer-reviews'].includes(route.params.tab) && !!route.params.item ? route.params.tab : null;
       const tab = subView || (TABS.some(([k]) => k === route.params.tab) ? route.params.tab : 'overview');
       const course = (data.courses || []).find((/** @type {any} */ c) => c.id === courseId);
+      if (tab !== 'recordings') local.recordings?.detach();
       if (!course) {
         replace(el, Array.isArray(data.courses)
           ? h('div', { class: 'panel' }, ui.emptyState({ icon: 'book', title: 'Course not found', body: "It may have ended, or you're no longer enrolled.", action: h('a', { class: 'btn btn--sm', href: '#/courses' }, 'All courses') }))
@@ -115,6 +121,10 @@
       const todo = items.filter((i) => !d.isDone(i) && toDate(i.dueAt) && /** @type {Date} */ (toDate(i.dueAt)).getTime() >= now.getTime()).length;
       const ctx = Object.assign(local, { course, state: appState, items, now, rerender, route });
 
+      // Recordings: only for courses with a Panopto tab (data/tools.js); also starts loading the tool list.
+      const hasRecordings = Gesso.tools.forCourse(course, { ensure: true }).status === 'available';
+      const tabs = TABS.filter(([k]) => k !== 'recordings' || hasRecordings || tab === 'recordings');
+
       /** @type {any} */
       let panel;
       switch (tab) {
@@ -125,18 +135,22 @@
         case 'grades': panel = gradesTab(ctx); break;
         case 'discussions': panel = Gesso.views.discussionDetail.render(ctx); break;
         case 'peer-reviews': panel = Gesso.views.peerReviewDetail.render(ctx); break;
+        case 'recordings': panel = Gesso.views.courseRecordings.render(ctx); break;
         default: panel = overviewTab(ctx);
       }
 
-      replace(el,
+      if (top.parentNode !== el || panelEl.parentNode !== el) replace(el, top, panelEl);
+      replace(top,
         header(course, hidden),
-        ui.navTabs(TABS.map(([k, label]) => ({
+        ui.navTabs(tabs.map(([k, label]) => ({
           href: Gesso.router.href(`/courses/${course.id}${k === 'overview' ? '' : `/${k}`}`),
           label, current: k === tab,
           count: k === 'assignments' ? todo : k === 'announcements' ? unreadAnns : null,
-        })), 'Course sections'),
-        h('div', { class: 'workspace__panel', role: 'region', 'aria-label': TABS.find(([k]) => k === tab)?.[1] || (tab === 'peer-reviews' ? 'Peer review' : 'Discussion') }, panel),
-      );
+        })), 'Course sections'));
+      panelEl.setAttribute('aria-label', TABS.find(([k]) => k === tab)?.[1] || (tab === 'peer-reviews' ? 'Peer review' : 'Discussion'));
+      panelEl.classList.toggle('workspace__panel--recordings', tab === 'recordings');
+      // The persistent Recordings element is attached once and left in place.
+      if (!(panel && panelEl.firstChild === panel && panelEl.childNodes.length === 1)) replace(panelEl, panel);
       revealPendingTarget();
     }
 
@@ -176,6 +190,7 @@
   // ---------------------------------------------------------------------------
 
   function overviewTab(/** @type {any} */ { course, state, items, now }) {
+    const rec = Gesso.tools.forCourse(course);
     const upcoming = items
       .filter((/** @type {any} */ i) => !d.isDone(i) && toDate(i.dueAt) && /** @type {Date} */ (toDate(i.dueAt)).getTime() >= now.getTime())
       .sort((/** @type {any} */ a, /** @type {any} */ b) => /** @type {Date} */ (toDate(a.dueAt)).getTime() - /** @type {Date} */ (toDate(b.dueAt)).getTime())
@@ -217,6 +232,13 @@
                 h('span', { class: 'ann-item__meta' }, [latest.author, latest.postedAt && relative(/** @type {Date} */ (toDate(latest.postedAt)), now)].filter(Boolean).join(' · ')),
                 latest.preview && h('span', { class: 'ann-item__preview' }, latest.preview)))
             : ui.emptyState({ icon: 'megaphone', title: 'No recent announcements' })),
+        rec.status === 'available' && ui.panel({ title: 'Lecture recordings', icon: 'video' },
+          h('a', { class: 'rec-link', href: Gesso.router.href(`${base}/recordings`), 'data-fkey': 'ov-recordings' },
+            h('span', { class: 'rec-link__icon', 'aria-hidden': 'true' }, icon('video', { size: 18 })),
+            h('span', { class: 'rec-link__text' },
+              h('span', { class: 'rec-link__title' }, 'Watch recordings'),
+              h('span', { class: 'rec-link__sub' }, rec.tool.label)),
+            icon('chevronRight', { size: 16, class: 'rec-link__chev' }))),
       ),
     );
   }

@@ -96,7 +96,7 @@
   /** Inside an inverted same-origin frame: keep its media natural (same M as dark.css). */
   const FRAME_CSS = `
     @media screen and (forced-colors: none) {
-      :root[data-gesso-dark-frame] :where(img, picture, video, canvas, embed, object, iframe:not([data-gesso-frame="same"]), svg:has(image), [data-gesso-natural]) {
+      :root[data-gesso-dark-frame] :where(img, picture, video, canvas, embed, object, iframe:not([data-gesso-frame="same"]), iframe.tool_launch, iframe[id^="tool_content"], svg:has(image), [data-gesso-natural]) {
         filter: contrast(1.08696) invert(1) hue-rotate(180deg);
       }
       :root[data-gesso-dark-frame] :where(picture, object, svg:has(image), [data-gesso-natural]) :where(img, picture, video, canvas, embed, object, iframe, svg, [data-gesso-natural]) { filter: none; }
@@ -104,6 +104,8 @@
     }`;
 
   const isEditorFrame = (/** @type {HTMLIFrameElement} */ f) => f.classList.contains('tox-edit-area__iframe') || /_ifr$/.test(f.id);
+  /** Canvas's LTI tool frame (tool_content_667): always natural in dark.css, so its pages are never inverted inside. */
+  const isToolFrame = (/** @type {HTMLIFrameElement} */ f) => f.classList.contains('tool_launch') || /^tool_content/.test(f.id);
 
   function handleFrame(/** @type {HTMLIFrameElement} */ frame) {
     /** @type {Document|null} */
@@ -119,7 +121,7 @@
       (doc.head || doc.documentElement).append(style);
     }
     // The frame's content is inverted with the page unless the editor is kept light.
-    const inverted = current.on && !(isEditorFrame(frame) && !current.editor);
+    const inverted = current.on && !(isEditorFrame(frame) && !current.editor) && !isToolFrame(frame);
     doc.documentElement.toggleAttribute('data-gesso-dark-frame', inverted);
   }
 

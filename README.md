@@ -53,6 +53,13 @@ Screenshots use the built-in preview's made-up data.
   order is a timeline: overdue, then upcoming, undated, and past.
 - **Course workspaces:** overview, assignments, modules, files,
   announcements and grades for each course, without leaving Gesso.
+- **Lecture recordings (Panopto):** courses with a Panopto tab in Canvas get
+  a **Recordings** tab that shows Panopto inside Gesso, launched the same way
+  Canvas does (Canvas's own tool page in a frame, with Canvas's menus
+  hidden). Courses are found by the tool's domain or name, with nothing
+  hard-coded. If Panopto doesn't load, "Open Panopto in a new tab" is always
+  one click away, and Settings → Recordings → "In a new tab (show a card)"
+  makes that the default.
 - **Assignment pages:** description, rubric, your submission, grade,
   comments and history.
 - **Calendar:**
@@ -198,6 +205,7 @@ ship automatically, but content scripts must also be listed in
   - Grades: the GPA scale
   - Courses: courses hidden from Gesso
   - Canvas pages: the floating button, dark mode per page type
+  - Recordings: open recordings inside Gesso, or in a new tab (a card)
   - Submitting: "Submit from Gesso" (file uploads)
   - Experimental: text and website-URL submission
   - Data: clear the cache, reset settings
@@ -277,7 +285,9 @@ groups: Everyday, Seasons and Holidays. Click one to switch, and use **Mode**
 - **Network:** the only requests go from your Canvas tab to your Canvas
   server, using your existing session. The background script and the popup
   make no network requests. There are no external servers, analytics or
-  remote code.
+  remote code. The one exception is content Canvas itself loads: a course's
+  Recordings tab shows Canvas's Panopto page, which launches Panopto just as
+  Canvas does. Gesso sends nothing to Panopto and reads nothing from it.
 - **Stored on your Mac** (Safari's extension storage):
   - your settings, including your custom theme
   - your custom theme's background image, if you added one

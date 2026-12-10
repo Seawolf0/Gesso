@@ -391,6 +391,176 @@
     ok(!/token=eyJ|verifier=v\d|x-amz-signature":\s*"sig/.test(text) && !/eyJ[A-Za-z0-9_-]{8,}\./.test(text), 'secrets visible');
   });
 
+  // ---- Recordings (Panopto) — framed stand-in: window.__mockToolPage (mock-env.js) ----
+  const R = Gesso.views.courseRecordings;
+  const tabLabels = () => [...shadow.querySelectorAll('.tabs__tab')].map((t) => t.textContent.replace(/\d+$/, ''));
+  const recFrame = () => $('.rec__frame');
+  const setScenario = (name) => { window.__recScenario = name; };
+
+  await check('recordings: the tab shows only for courses with Panopto (label, host, unreadable list)', async () => {
+    await go('/courses/101');
+    await waitFor(() => tabLabels().includes('Recordings'), 3000, '101: Panopto by label and host');
+    await go('/courses/102');
+    await waitFor(() => tabLabels().includes('Recordings'), 3000, '102: renamed tab, found by the tool host');
+    await go('/courses/103');
+    await waitFor(() => Gesso.resources.entry('navtools:103')?.data, 3000, '103 tool list');
+    await sleep(100);
+    ok(!tabLabels().includes('Recordings'), '103: "Panopto Captioning" on another host is not recordings');
+    await go('/courses/104');
+    await waitFor(() => Gesso.resources.entry('navtools:104')?.data, 3000, '104 tool list');
+    await sleep(100);
+    ok(!tabLabels().includes('Recordings'), '104: Top Hat only');
+    await go('/courses/105');
+    await waitFor(() => tabLabels().includes('Recordings'), 3000, '105: tool list forbidden, label still says Panopto');
+    await go('/courses/106');
+    await sleep(150);
+    ok(!tabLabels().includes('Recordings'), '106: no tool tabs');
+    ok(!window.__mockToolRequests.includes('106'), 'a course with no tool tabs never fetches a tool list');
+  });
+
+  await check('recordings: overview links to it; a course without it shows an empty state', async () => {
+    await go('/courses/101');
+    const link = await waitFor(() => $('[data-fkey="ov-recordings"]'), 2000, 'overview link');
+    eq(link.getAttribute('href'), '#/courses/101/recordings');
+    await go('/courses/104');
+    await sleep(100);
+    ok(!$('[data-fkey="ov-recordings"]'), 'no link without Panopto');
+    await go('/courses/104/recordings');
+    await waitFor(() => /No recordings here/.test($('.workspace__panel')?.textContent || ''), 2000, 'empty state');
+  });
+
+  await check('recordings: Panopto loads in the frame, Canvas chrome hidden, real colors, frame survives refreshes', async () => {
+    setScenario('ok');
+    await go('/courses/101/recordings');
+    const frame = await waitFor(() => recFrame(), 2000, 'frame');
+    eq(window.__recFramePaths.at(-1), '/courses/101/external_tools/9001', 'frames Canvas\'s tool page for that course and tool');
+    await waitFor(() => $('.rec__stage--shown'), 15000, 'shown');
+    eq(Gesso.diagnostics.recordings.phase, 'ready');
+    const doc = frame.contentDocument;
+    ok(doc.getElementById('gesso-embed'), 'embed style injected');
+    eq(getComputedStyle(doc.getElementById('header')).display, 'none', 'Canvas header hidden');
+    eq(getComputedStyle(doc.getElementById('left-side')).display, 'none', 'course menu hidden');
+    // Nothing between the page and Panopto filters it.
+    for (let n = frame; n && n !== shadow; n = n.parentNode instanceof ShadowRoot ? null : n.parentNode) eq(getComputedStyle(n).filter, 'none', `filter on ${n.className}`);
+    eq(getComputedStyle(host).filter, 'none', 'host');
+    ok(frame.getAttribute('allow').includes('fullscreen') && frame.hasAttribute('allowfullscreen'), 'fullscreen delegated');
+    ok(frame.title.includes('Panopto Recordings'), 'frame has a title');
+    // A data refresh re-renders the workspace: same element, no reload.
+    let reloads = 0;
+    frame.addEventListener('load', () => reloads++);
+    await Gesso.sync.refresh({ force: true });
+    await sleep(300);
+    ok(recFrame() === frame && frame.isConnected, 'same frame element');
+    eq(reloads, 0, 'not reloaded by a refresh');
+    // The way out is always there.
+    eq($('[data-fkey="rec-bar-newtab"]').getAttribute('href'), `${Gesso.config.canvasOrigin}/courses/101/external_tools/9001?display=borderless`);
+    eq($('[data-fkey="rec-bar-newtab"]').getAttribute('target'), '_blank');
+    eq($('[data-fkey="rec-bar-canvas"]').getAttribute('href'), `${Gesso.config.canvasOrigin}/courses/101/external_tools/9001`);
+    ok($('[data-fkey="rec-help-newtab"]'), 'help line link');
+  });
+
+  await check('recordings: its own URL — back/forward and leaving the tab', async () => {
+    await go('/courses/101/files');
+    ok(!recFrame(), 'frame dropped when leaving (stops playback)');
+    history.back();
+    await waitFor(() => location.hash === '#/courses/101/recordings' && recFrame(), 3000, 'back to recordings');
+    history.forward();
+    await waitFor(() => location.hash === '#/courses/101/files' && !recFrame(), 3000, 'forward to files');
+    await go('/open?path=' + encodeURIComponent('/courses/101/external_tools/9001'));
+    await waitFor(() => location.hash === '#/courses/101/recordings', 3000, `native Panopto page → Recordings, got ${location.hash}`);
+  });
+
+  await check('recordings: a launch loop or a missing tool frame shows the card, not a broken frame', async () => {
+    for (const [scenario, title] of [['loop', /kept reloading/], ['notool', /didn’t start Panopto/]]) {
+      setScenario(scenario);
+      await go('/courses/102');
+      await go('/courses/102/recordings');
+      const card = await waitFor(() => $('.rec-card--failed'), 20000, `${scenario} card`);
+      ok(title.test(card.textContent), `${scenario}: ${card.textContent}`);
+      ok(!recFrame(), `${scenario}: no frame`);
+      eq($('[data-fkey="rec-newtab"]').getAttribute('href'), `${Gesso.config.canvasOrigin}/courses/102/external_tools/9002?display=borderless`);
+      ok($('[data-fkey="rec-canvas"]'), 'Open in Canvas');
+    }
+    setScenario('ok');
+    $('[data-fkey="rec-retry"]').click();
+    await waitFor(() => $('.rec__stage--shown'), 15000, 'retry works');
+  });
+
+  await check('recordings: unconfirmed and slow launches make the new-tab way out prominent', async () => {
+    const saved = { ...R.TIMING };
+    Object.assign(R.TIMING, { unconfirmed: 600, slow: 600 });
+    try {
+      setScenario('noframes');
+      await go('/courses/101');
+      await go('/courses/101/recordings');
+      await waitFor(() => $('.rec__help-text--warn'), 15000, 'unconfirmed warning');
+      ok($('.rec__stage--shown'), 'frame stays visible (it may be fine, e.g. a viewer page)');
+      setScenario('slow');
+      await go('/courses/101');
+      await go('/courses/101/recordings');
+      await waitFor(() => /taking a while/.test($('.rec__overlay')?.textContent || ''), 15000, 'slow overlay');
+      ok($('.rec__overlay a[target="_blank"]'), 'new-tab link on the overlay');
+    } finally {
+      Object.assign(R.TIMING, saved);
+      setScenario('ok');
+    }
+  });
+
+  await check('recordings: "In a new tab" setting shows the card, and switching back works', async () => {
+    await go('/courses/101/recordings');
+    (await waitFor(() => $('[data-fkey="rec-always-tab"]'), 3000, 'always-tab button')).click();
+    const card = await waitFor(() => $('.rec-card:not(.rec-card--failed)'), 3000, 'card');
+    ok(/Open Panopto in a new tab/.test(card.textContent) && /Open in Canvas/.test(card.textContent), 'card actions');
+    eq(Gesso.store.get().settings.recordingsOpen, 'tab');
+    await go('/settings');
+    const radio = await waitFor(() => $('[data-fkey="set-recordings:tab"]'), 2000, 'settings radio');
+    ok(radio.checked && !$('[data-fkey="set-recordings:gesso"]').checked, 'Settings shows "In a new tab" selected');
+    await go('/courses/101/recordings');
+    (await waitFor(() => $('[data-fkey="rec-embed"]'), 2000, 'show in Gesso')).click();
+    await waitFor(() => recFrame(), 3000, 'frame again');
+    eq(Gesso.store.get().settings.recordingsOpen, 'gesso');
+  });
+
+  await check('settings: the Recordings section is visible, linked, and its choice drives the Recordings tab', async () => {
+    await Gesso.settings.update({ recordingsOpen: 'gesso' });
+    await go('/settings');
+    const panel = await waitFor(() => $('#set-recordings'), 2000, 'Recordings section');
+    eq(panel.querySelector('.panel__title').textContent, 'Recordings');
+    eq(getComputedStyle(panel).display, 'block', 'not hidden');
+    ok(panel.getBoundingClientRect().height > 100, 'has content');
+    const gesso = panel.querySelector('[data-fkey="set-recordings:gesso"]');
+    const tab = panel.querySelector('[data-fkey="set-recordings:tab"]');
+    ok(gesso.checked && !tab.checked, 'Inside Gesso is the default');
+    ok(/In a new tab \(show a card\)/.test(tab.closest('label').textContent) && /Open Panopto in a new tab/.test(tab.closest('label').textContent), 'the card option says what it does');
+    eq(gesso.closest('fieldset').querySelector('legend').textContent, 'Open recordings');
+    // The index at the top of Settings links to it; following the link scrolls there and focuses the choice.
+    const link = $('.set-index [data-fkey="set-index:recordings"]');
+    ok(link && link.textContent === 'Recordings', 'index link');
+    eq(link.getAttribute('href'), '#/settings?section=recordings');
+    window.scrollTo(0, 0);
+    link.click();
+    await waitFor(() => shadow.activeElement === gesso || shadow.activeElement?.getAttribute('data-fkey') === 'set-recordings:gesso', 3000, 'focus on the checked choice');
+    const barBottom = () => $('.topbar').getBoundingClientRect().bottom;
+    await waitFor(() => { const t = $('#set-recordings').getBoundingClientRect().top; return t >= barBottom() - 1 && t < innerHeight / 2; }, 3000, 'scrolled to the section, heading below the top bar');
+    // Choosing "In a new tab" changes the setting and the Recordings tab shows the card.
+    const tab2 = $('[data-fkey="set-recordings:tab"]');
+    tab2.click();
+    await waitFor(() => Gesso.store.get().settings.recordingsOpen === 'tab', 2000, 'setting saved');
+    await waitFor(() => $('[data-fkey="set-recordings:tab"]')?.checked, 2000, 'stays selected after re-render');
+    await go('/courses/101/recordings');
+    await waitFor(() => $('.rec-card:not(.rec-card--failed)'), 3000, 'card by default');
+    ok(!recFrame(), 'no frame');
+    eq($('[data-fkey="rec-card-settings"]').getAttribute('href'), '#/settings?section=recordings', 'card links to the setting');
+    // …and back.
+    $('[data-fkey="rec-card-settings"]').click();
+    const g2 = await waitFor(() => $('[data-fkey="set-recordings:gesso"]'), 2000, 'back in Settings');
+    g2.click();
+    await waitFor(() => Gesso.store.get().settings.recordingsOpen === 'gesso', 2000, 'back to inside Gesso');
+    await go('/courses/101/recordings');
+    await waitFor(() => recFrame(), 3000, 'frame again');
+    eq($('[data-fkey="rec-settings"]').getAttribute('href'), '#/settings?section=recordings', 'help line links to the setting');
+  });
+
   const failed = results.filter((r) => !r.ok);
   window.__uiChecks = { passed: results.length - failed.length, failed: failed.length, failures: failed };
   for (const r of results) console[r.ok ? 'log' : 'error'](`${r.ok ? 'PASS' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.error}`}`);

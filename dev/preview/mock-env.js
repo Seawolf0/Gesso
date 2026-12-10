@@ -294,13 +294,99 @@
     return s;
   }
 
+  // Course navigation tool tabs. Synthetic ids. 101: Panopto by label and host;
+  // 102: Panopto under another label (found by host); 103: "Panopto Captioning" on another
+  // host (not recordings); 104: only Top Hat; 105: tool list unreadable (403) but labelled Panopto.
+  const MOCK_TOOLS = [
+    { id: 9001, name: 'Panopto Recordings', domain: 'school.hosted.panopto.com', url: 'https://school.hosted.panopto.com/Panopto/LTI/LTI.aspx' },
+    { id: 9002, name: 'Lecture Capture', domain: null, url: 'https://school.hosted.panopto.com/Panopto/LTI/LTI.aspx' },
+    { id: 9003, name: 'Panopto Captioning', domain: null, url: 'https://www.edu-apps.org/redirect' },
+    { id: 9004, name: 'Top Hat', domain: null, url: 'https://app.tophat.com/api/lms/lti/1p3/launch' },
+  ];
+  const tab = (toolId, label, position) => ({ id: `context_external_tool_${toolId}`, html_url: `/courses/x/external_tools/${toolId}`, label, type: 'external', position, visibility: 'public' });
+  const MOCK_TABS = {
+    101: [tab(9004, 'Top Hat', 8), tab(9001, 'Panopto Recordings', 9)],
+    102: [tab(9002, 'Lecture Videos', 7)],
+    103: [tab(9003, 'Panopto Captioning', 7)],
+    104: [tab(9004, 'Top Hat', 6)],
+    105: [tab(9001, 'Panopto Recordings', 5)],
+  };
+  window.__mockToolRequests = [];
+
+  // Stand-in for Canvas's external tool page (/courses/:id/external_tools/:toolId),
+  // framed by the Recordings tab in the preview as a blob: URL (same origin as the
+  // preview, on file:// too). Same structure as the live page: global header, course
+  // menu, crumbs, and the LTI frame (iframe.tool_launch#tool_content_NNN). The
+  // "Panopto" inside is a data: URL, so it's cross-origin like the real one.
+  //   ok        Panopto loads and holds child frames (confirmed)
+  //   noframes  Panopto loads but shows no child frames (unconfirmed, e.g. a sign-in prompt)
+  //   loop      the tool frame keeps reloading (cookie-blocked launch loop)
+  //   notool    Canvas page without a tool frame (tool turned off)
+  //   slow      the tool frame never leaves about:blank
+  window.__mockToolPage = (scenario = 'ok') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Panopto Recordings</title><style>
+    body { margin: 0; font: 14px -apple-system, system-ui, sans-serif; background: #fff; color: #2d3b45; }
+    #header { position: fixed; inset: 0 auto 0 0; width: 84px; background: #a3141e; }
+    #wrapper { margin-left: 84px; }
+    .ic-app-nav-toggle-and-crumbs { height: 60px; border-bottom: 1px solid #c7cdd1; display: flex; align-items: center; padding: 0 24px; }
+    #main { display: flex; }
+    #left-side { width: 200px; padding: 16px; }
+    #not_right_side { flex: 1; }
+    .tool_content_wrapper { height: 600px; }
+  </style></head>
+<body class="ic-framed-lti-tool">
+  <header id="header" class="ic-app-header" aria-label="Global Header"></header>
+  <div id="wrapper" class="ic-Layout-wrapper">
+    <div class="ic-app-nav-toggle-and-crumbs"><nav id="breadcrumbs">CSCI110 › Panopto Recordings</nav></div>
+    <div id="main" class="ic-Layout-columns">
+      <div id="left-side" class="ic-app-course-menu">Home · Modules · Panopto Recordings</div>
+      <div id="not_right_side" class="ic-app-main-content">
+        <div id="content-wrapper"><div id="content" role="main"><div class="tool_content_wrapper" id="tool-slot"></div></div></div>
+      </div>
+    </div>
+  </div>
+  <script>const scenario = ${JSON.stringify(scenario)};
+    
+    const panopto = (frames) => 'data:text/html;charset=utf-8,' + encodeURIComponent(\`<!doctype html><html><body style="margin:0;font:15px -apple-system,system-ui,sans-serif;background:#f7f7f7;color:#222">
+      <div style="height:64px;background:#fff;border-bottom:1px solid #ddd;display:flex;align-items:center;padding:0 20px;font-weight:600">Panopto (stand-in)</div>
+      <div style="margin:20px;padding:16px 20px;background:#2e6b3a;color:#fff;border-radius:10px;font-weight:600">CSCI110: Lecture recordings</div>
+      <div style="display:flex;gap:16px;margin:20px">
+        <div style="width:240px;height:135px;border-radius:10px;background:#c0392b"></div>
+        <div style="width:240px;height:135px;border-radius:10px;background:#2471a3"></div>
+        <div style="width:240px;height:135px;border-radius:10px;background:#d4ac0d"></div>
+      </div>
+      \${frames ? '<iframe style="display:none" src="about:blank"></iframe><iframe style="display:none" src="about:blank"></iframe>' : '<p style="margin:20px">Sign in to continue.</p>'}
+      \${scenario === 'loop' ? '<script>setTimeout(() => location.reload(), 150)<\\/script>' : ''}
+    </body></html>\`);
+    if (scenario !== 'notool') {
+      const f = document.createElement('iframe');
+      f.name = f.id = 'tool_content_667';
+      f.className = 'tool_launch';
+      f.title = 'Panopto Recordings';
+      f.style.cssText = 'height:100%;width:100%;border:0';
+      document.getElementById('tool-slot').append(f);
+      // Canvas posts the launch form into the frame a moment after the page loads.
+      if (scenario !== 'slow') setTimeout(() => { f.src = panopto(scenario !== 'noframes'); }, 120);
+    }
+  <\/script></body></html>`;
+
   function route(url) {
     const p = url.pathname;
+    const tools = p.match(/^\/api\/v1\/courses\/(\d+)\/external_tools$/);
+    if (tools) {
+      window.__mockToolRequests.push(tools[1]);
+      if (tools[1] === '105') return { __status: 403, body: { status: 'unauthorized', errors: [{ message: 'user not authorized to perform that action' }] } };
+      if (url.searchParams.get('include_parents') !== 'true') return [];
+      const ids = new Set((MOCK_TABS[tools[1]] || []).map((t) => Number(t.id.split('_').pop())));
+      return MOCK_TOOLS.filter((t) => ids.has(t.id) || t.id === 9004);
+    }
     if (p === '/api/v1/users/self') return { id: '1', name: 'Alex Morgan', short_name: 'Alex Morgan' };
     if (p === '/api/v1/users/self/colors') return { custom_colors: Object.fromEntries(courses.map((c) => [`course_${c.id}`, c.color])) };
     if (p === '/api/v1/users/self/dashboard_positions') return { dashboard_positions: Object.fromEntries(courses.map((c, i) => [`course_${c.id}`, i])) };
     if (p === '/api/v1/courses') {
       return courses.map((c) => ({
+        ...(url.searchParams.getAll('include[]').includes('tabs') ? {
+          tabs: [{ id: 'home', label: 'Home', type: 'internal', position: 1, html_url: `/courses/${c.id}` }, ...(MOCK_TABS[c.id] || []).map((t) => ({ ...t, html_url: t.html_url.replace('/x/', `/${c.id}/`) }))],
+        } : {}),
         id: c.id, name: c.name, course_code: c.course_code, term: c.term || { name: 'Fall 2026', start_at: '2026-08-31T04:00:00Z', end_at: '2026-12-20T04:00:00Z' },
         concluded: !!c.concluded,
         apply_assignment_group_weights: c.weighted, hide_final_grades: !!c.hideTotals, grading_standard_id: c.standard ? Number(c.standard) : null,

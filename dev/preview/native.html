@@ -80,6 +80,8 @@
     <iframe id="editor_ifr" class="tox-edit-area__iframe" title="Editor"></iframe>
     <p>External video (cross-origin, stays natural):</p>
     <iframe id="ext" src="data:text/html,%3Cbody%20style%3D%22margin%3A0%3Bbackground%3A%23ffffff%3Bcolor%3A%23000%22%3E%3Ch3%3EYouTube%20player%3C%2Fh3%3E%3C%2Fbody%3E" title="External"></iframe>
+    <p>LTI tool frame (Panopto…; natural even while it's a same-origin page mid-launch):</p>
+    <iframe id="tool_content_42" class="tool_launch" title="Tool"></iframe>
     <p>Document preview (PDF):</p>
     <iframe id="pdf" class="ef-file-preview-frame" src="data:text/html,%3Cbody%20style%3D%22margin%3A0%3Bbackground%3A%23ffffff%22%3E%3Cp%3EPDF%20page%3C%2Fp%3E%3C%2Fbody%3E" title="PDF"></iframe>
     <h2>Images painted as CSS backgrounds</h2>
@@ -105,6 +107,12 @@
     doc.write('<!doctype html><html><head><style>body{margin:8px;font:14px system-ui;color:#2d3b45;background:#fff}</style></head><body><p>Editing <b>content</b> with a photo: <img id="edphoto" src="' + new URL('photo.png', location.href) + '" width="90" height="30"></p></body></html>');
     doc.close();
     ed.dispatchEvent(new Event('load'));
+    // An LTI tool frame mid-launch: still a same-origin page, showing a photo-red block.
+    const tf = document.getElementById('tool_content_42');
+    tf.contentDocument.open();
+    tf.contentDocument.write('<!doctype html><html><body style="margin:0;background:#fff"><div style="height:100px;background:rgb(200,60,50)"></div></body></html>');
+    tf.contentDocument.close();
+    tf.dispatchEvent(new Event('load'));
     // Content that arrives later (Canvas renders much of the page with React after load).
     setTimeout(() => {
       document.getElementById('laterhost').insertAdjacentHTML('beforeend', '<span class="card" id="card2"><span class="card-img" id="cardlate" style="display:block"></span></span>');
@@ -163,12 +171,15 @@
           const filt = (el) => getComputedStyle(el).filter;
           ok('no double inversion inside a natural card', filt(document.querySelector('#cardimg .card-hero')) === 'none' && filt(document.querySelector('#cardimg .card-kebab')) === 'none');
           ok('SVG with <image> is natural', filt(document.getElementById('svgav')).includes('invert'));
+          const tool = document.getElementById('tool_content_42');
+          ok('LTI tool frame is natural while same-origin', filt(tool).includes('invert') && tool.getAttribute('data-gesso-frame') === 'same');
+          ok('LTI tool frame content is not inverted inside', !tool.contentDocument.documentElement.hasAttribute('data-gesso-dark-frame'));
           // Pixel probes, checked against the screenshot by dev/tools/check-native.py (red band of photo.png).
           const c = (id, dx = 20, dy = 20) => { const r = document.getElementById(id).getBoundingClientRect(); return [Math.round(r.left + dx), Math.round(r.top + dy)]; };
           out.probes = [
             ['img photo', ...c('photo', 30, 30)], ['course card background', ...c('cardimg', 30, 70)], ['img inside a card', ...c('nestimg', 30, 50)],
             ['avatar background', ...c('avatar')], ['SVG avatar', ...c('svgav', 14, 20)], ['card added later', ...c('cardlate', 30, 70)],
-            ['background from a later class', ...c('laterclass')],
+            ['background from a later class', ...c('laterclass')], ['LTI tool frame content', ...c('tool_content_42', 30, 30)],
           ].map(([name, x, y]) => ({ name, x, y,
             // The course card has a 25% course-color overlay (like Canvas's): its natural color is the blend.
             expect: name === 'course card background' ? [151, 74, 83] : [200, 60, 50] }));

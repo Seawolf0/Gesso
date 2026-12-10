@@ -1747,6 +1747,85 @@
     });
   }
 
+  // ---- recordings: course-navigation tools (1.3) ----------------------------
+  {
+    const TL = Gesso.tools;
+    const tab = (id, label, extra = {}) => ({ id: `context_external_tool_${id}`, label, type: 'external', position: 5, html_url: `/courses/1/external_tools/${id}`, ...extra });
+    await test('normalize.navTools keeps visible tool tabs only', () => {
+      eq(N.navTools([
+        { id: 'home', label: 'Home', type: 'internal', position: 1 },
+        tab(9001, 'Panopto Recordings', { position: 6 }),
+        tab(9005, 'Clickers', { html_url: '/courses/1/external_tools/9005?display=borderless', position: 13 }),
+        tab(5, 'Hidden tool', { hidden: true }),
+        { id: 'nav_menu_link_3', label: 'Library', type: 'external', position: 9 },
+      ]), [{ toolId: '9001', label: 'Panopto Recordings', position: 6 }, { toolId: '9005', label: 'Clickers', position: 13 }]);
+      eq(N.course({ id: 1, name: 'X', tabs: [tab(7, 'Top Hat')] }, {}, {}).navTools, [{ toolId: '7', label: 'Top Hat', position: 5 }]);
+      eq(N.course({ id: 1, name: 'X' }, {}, {}).navTools, null, 'no tabs in the response = unknown');
+    });
+    await test('normalize.externalTool takes the host from domain, then the launch URL', () => {
+      eq(N.externalTool({ id: 1, name: 'P', domain: 'school.hosted.panopto.com', url: 'https://x.example/launch' }).host, 'school.hosted.panopto.com');
+      eq(N.externalTool({ id: 2, name: 'A', domain: 'https://classroom.adobe.io', url: null }).host, 'classroom.adobe.io');
+      eq(N.externalTool({ id: 3, name: 'T', domain: null, url: 'https://App.TopHat.com/api/lms/lti/1p3/launch' }).host, 'app.tophat.com');
+      eq(N.externalTool({ id: 4, name: 'S', domain: '', url: '' }), { id: '4', name: 'S', host: null });
+      eq(N.externalTool({ id: 5, name: 'Bad', domain: 'not a host', url: 'also bad' }).host, null);
+    });
+    await test('tools.isPanoptoHost matches Panopto hosts only', () => {
+      for (const h of ['umd.hosted.panopto.com', 'x.cloud.panopto.eu', 'uni.ap.panopto.com', 'panopto.com']) ok(TL.isPanoptoHost(h), h);
+      for (const h of ['panopto.com.evil.example', 'notpanopto.com', 'www.edu-apps.org', '', null]) ok(!TL.isPanoptoHost(h), String(h));
+    });
+    await test('tools.recordings: host decides when known, else the tool name or tab label', () => {
+      const dir = TL.directoryFrom([[
+        { id: '1', name: 'Panopto Recordings', host: 'school.hosted.panopto.com' },
+        { id: '2', name: 'Lecture Capture', host: 'school.hosted.panopto.com' },
+        { id: '3', name: 'Panopto Captioning', host: 'www.edu-apps.org' },
+        { id: '4', name: 'Top Hat', host: 'app.tophat.com' },
+      ]]);
+      const c = (...tabs) => ({ navTools: tabs.map(([toolId, label, position = 1]) => ({ toolId, label, position })) });
+      eq(TL.recordings(c(['4', 'Top Hat'], ['1', 'Panopto Recordings']), dir), { toolId: '1', label: 'Panopto Recordings', host: 'school.hosted.panopto.com' });
+      eq(TL.recordings(c(['2', 'Lecture Videos']), dir)?.toolId, '2', 'renamed tab, found by host');
+      eq(TL.recordings(c(['3', 'Panopto Captioning']), dir), null, 'a known non-Panopto host wins over the name');
+      eq(TL.recordings(c(['77', 'Panopto Recordings']), new Map())?.toolId, '77', 'host unknown: the label decides');
+      eq(TL.recordings(c(['78', 'Lecture Videos']), new Map()), null);
+      eq(TL.recordings(c(['2', 'B', 9], ['1', 'A', 3]), dir)?.toolId, '1', 'first by tab position');
+      eq(TL.recordings({ navTools: null }, dir), null);
+      eq(TL.recordings(null, dir), null);
+    });
+    await test('tools.directoryFrom prefers an entry that knows the host', () => {
+      const dir = TL.directoryFrom([[{ id: '9', name: 'P', host: null }], null, [{ id: '9', name: 'P', host: 'a.hosted.panopto.com' }]]);
+      eq(dir.get('9').host, 'a.hosted.panopto.com');
+    });
+    await test('tools.paths: the tool page, and borderless for a new tab', () => {
+      eq(TL.paths('101', '9001'), { tool: '/courses/101/external_tools/9001', newTab: '/courses/101/external_tools/9001?display=borderless' });
+    });
+    await test('deeplink: a native Panopto page opens the course Recordings tab', () => {
+      const data = { courses: [{ id: '101', navTools: [{ toolId: '9001', label: 'Panopto Recordings', position: 1 }] }, { id: '102', navTools: [] }] };
+      const recordingsTool = (c) => TL.recordings(c, new Map())?.toolId || null;
+      eq(Gesso.deeplink.resolve('/courses/101/external_tools/9001', { data, recordingsTool }), '/courses/101/recordings');
+      eq(Gesso.deeplink.resolve('/courses/101/external_tools/9004', { data, recordingsTool }), '/courses/101', 'another tool → overview');
+      eq(Gesso.deeplink.resolve('/courses/102/external_tools/9001', { data, recordingsTool }), '/courses/102');
+      eq(Gesso.deeplink.resolve('/courses/101/external_tools/9001', { data }), '/courses/101', 'without detection → overview');
+    });
+    await test('settings: recordingsOpen defaults to in Gesso and only accepts known values', () => {
+      eq(Gesso.settings.normalize({}).recordingsOpen, 'gesso');
+      eq(Gesso.settings.normalize({ recordingsOpen: 'tab' }).recordingsOpen, 'tab');
+      eq(Gesso.settings.normalize({ recordingsOpen: 'popup' }).recordingsOpen, 'gesso');
+    });
+    await test('palette: a Recordings entry only for courses with Panopto', () => {
+      const state = { data: { courses: [
+        { id: '101', code: 'CSCI110', name: 'CSCI110', color: '#123456', navTools: [{ toolId: '9001', label: 'Panopto Recordings', position: 1 }] },
+        { id: '103', code: 'WRIT105', name: 'Writing', color: '#654321', navTools: [{ toolId: '9003', label: 'Panopto Captioning', position: 1 }] },
+      ] }, settings: { hiddenCourses: [] } };
+      const dir = TL.directoryFrom([[{ id: '9003', name: 'Panopto Captioning', host: 'www.edu-apps.org' }]]);
+      const ids = Gesso.search.buildIndex(state, { toolDirectory: dir }).filter((e) => e.id.endsWith(':recordings')).map((e) => [e.id, e.href]);
+      eq(ids, [['tab:101:recordings', '#/courses/101/recordings']]);
+      eq(Gesso.search.search(Gesso.search.buildIndex(state, { toolDirectory: dir }), 'csci panopto')[0]?.id, 'tab:101:recordings');
+    });
+    await test('recordings embed CSS hides Canvas navigation and fills the tool frame', () => {
+      const css = Gesso.views.courseRecordings.EMBED_CSS;
+      for (const sel of ['#header', '#left-side', '.ic-app-nav-toggle-and-crumbs', 'iframe.tool_launch']) ok(css.includes(sel), sel);
+    });
+  }
+
   // ---- report --------------------------------------------------------------
   const failed = results.filter((r) => !r.ok);
   window.__testResults = { passed: results.length - failed.length, failed: failed.length, failures: failed };

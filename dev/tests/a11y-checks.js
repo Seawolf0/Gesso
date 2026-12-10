@@ -138,13 +138,25 @@
 
   const routes = ['/', '/assignments', '/courses', '/calendar/week/2026-11-15', '/calendar/month/2026-11', '/calendar/agenda/2026-11-18', '/grades', '/settings', '/debug',
     '/courses/101', '/courses/101/assignments', '/courses/101/modules', '/courses/101/files', '/courses/101/announcements', '/courses/101/grades',
-    '/courses/101/assignments/1', '/courses/105/discussions/901', '/courses/103/peer-reviews/24?reviewee=4724', '/courses/106'];
+    '/courses/101/assignments/1', '/courses/105/discussions/901', '/courses/103/peer-reviews/24?reviewee=4724', '/courses/106',
+    '/courses/101/recordings', '/courses/104/recordings'];
   for (const r of routes) {
     location.hash = r;
     await sleep(250);
     await wait(() => !shadow.querySelector('main .skel'), 3000);
     audit(r);
   }
+  // Recordings: the "new tab" card and the failure card (no tool frame).
+  await Gesso.settings.update({ recordingsOpen: 'tab' });
+  location.hash = '/courses/101/recordings';
+  await wait(() => shadow.querySelector('.rec-card'), 3000);
+  audit('/courses/101/recordings (new-tab card)');
+  await Gesso.settings.update({ recordingsOpen: 'gesso' });
+  window.__recScenario = 'notool';
+  location.hash = '/courses/102/recordings';
+  await wait(() => shadow.querySelector('.rec-card--failed'), 8000);
+  audit('/courses/102/recordings (failure card)');
+  window.__recScenario = 'ok';
   // The custom theme editor (Settings → Appearance), then back to the theme under test.
   const before = Gesso.store.get().settings;
   await Gesso.settings.update({ themeId: 'custom', customTheme: { ...Gesso.themes.emptyCustom(Gesso.themes.activeId(before)), accent: '#2a9d8f' } });

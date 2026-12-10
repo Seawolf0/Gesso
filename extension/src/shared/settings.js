@@ -35,6 +35,7 @@
    * @property {boolean} darkPdfs             Also darken PDF / document previews (inverts images inside them too)
    * @property {boolean} darkEditor           Darken the rich content editor (off = it looks like the published page)
    * @property {boolean} submitFiles          "Submit from Gesso": file-upload submissions. Off by default.
+   * @property {'gesso'|'tab'} recordingsOpen  Panopto recordings: shown inside Gesso, or a card that opens them in a new tab.
    * @property {boolean} experimentalSubmit   Text/URL submission from Gesso: experimental, not yet verified with a real submission. Off by default.
    */
 
@@ -61,6 +62,7 @@
     darkPdfs: false,
     darkEditor: true,
     submitFiles: false,
+    recordingsOpen: 'gesso',
     experimentalSubmit: false,
   });
 
@@ -99,6 +101,7 @@
     // who had it on keeps file submission (now its own setting); it stays an opt-in.
     if (stored && !('submitFiles' in stored) && stored.experimentalSubmit === true) s.submitFiles = true;
     s.submitFiles = s.submitFiles === true;
+    if (s.recordingsOpen !== 'tab') s.recordingsOpen = 'gesso';
     s.seasonal = s.seasonal === true;
     s.decorations = s.decorations !== false;
     return s;

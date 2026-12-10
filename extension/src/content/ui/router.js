@@ -7,7 +7,8 @@
  *   /#/assignments[?range=&status=&course=] assignment center (query presets filters)
  *   /#/courses                             all courses
  *   /#/courses/:id                         course workspace → Overview
- *   /#/courses/:id/:tab                    tab = assignments|modules|files|announcements|grades
+ *   /#/courses/:id/:tab                    tab = assignments|modules|files|recordings|announcements|grades
+ *                                          (recordings: the course's Panopto, when it has a Panopto tab)
  *   /#/courses/:id/assignments/:assignmentId   assignment detail view
  *   /#/courses/:id/assignments?highlight=:id   assignments tab with that row highlighted
  *   /#/courses/:id/announcements/:topicId      …with that announcement open (marks it read)

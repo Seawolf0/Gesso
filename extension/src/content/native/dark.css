@@ -43,10 +43,14 @@
      - [data-gesso-natural]: elements whose *computed* background-image is a raster
        url() — course card/hero images, avatar spans… Set by dark-mode.js
        (Canvas's class names are generated, so we can't list them);
+     - LTI tool frames (Panopto, Top Hat…), always: they start as about:blank and
+       pass through a same-origin Canvas page while launching, so going by origin
+       alone would draw the tool inverted until its (slow) load event;
      - the global navigation (brand colors) and the Gesso launcher.
      :where() keeps these at zero extra specificity, so the exceptions below win. */
   :root[data-gesso-dark] :where(
     img, picture, video, canvas, embed, object, iframe:not([data-gesso-frame="same"]),
+    iframe.tool_launch, iframe[id^="tool_content"],
     svg:has(image), [data-gesso-natural], .ic-app-header, #gesso-launcher
   ) {
     filter: contrast(1.08696) invert(1) hue-rotate(180deg);

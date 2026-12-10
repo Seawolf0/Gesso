@@ -53,7 +53,7 @@
         }
       }
     }
-    return { modules, files };
+    return { modules, files, toolDirectory: Gesso.tools.directory() };
   }
 
   /** Fetch modules for visible courses that have none cached (once; errors back off). */

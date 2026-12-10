@@ -43,6 +43,7 @@
    * @property {boolean} hideFinalGrades
    * @property {string} role               student | teacher | ta | observer | designer
    * @property {CourseGrade} grade
+   * @property {{ toolId: string, label: string, position: number }[]|null} navTools  External-tool tabs in the course navigation; null = unknown
    *
    * @typedef {Object} Submission
    * @property {string|null} state         submitted | unsubmitted | graded | pending_review
@@ -207,7 +208,45 @@
         hasPeriods: !!enr.has_grading_periods,
         total,
       },
+      // External tools in the course navigation (Panopto, Top Hat…), from
+      // `include[]=tabs`. null = not known yet (a cache from before Gesso 1.3).
+      navTools: Array.isArray(raw.tabs) ? navTools(raw.tabs) : null,
     };
+  }
+
+  /**
+   * Course navigation tabs → the external-tool tabs a student can open.
+   * Tool tabs have ids like "context_external_tool_9001" and
+   * `html_url` "/courses/1/external_tools/9001" (sometimes with
+   * "?display=borderless"); hidden tabs are left out.
+   * @param {any[]} tabs
+   * @returns {{ toolId: string, label: string, position: number }[]}
+   */
+  function navTools(tabs) {
+    const out = [];
+    for (const t of tabs) {
+      const m = String(t?.id || '').match(/^context_external_tool_(\d+)$/);
+      if (!m || t.hidden === true) continue;
+      out.push({ toolId: m[1], label: String(t.label || 'External tool'), position: Number(t.position) || 0 });
+    }
+    return out;
+  }
+
+  /**
+   * One entry of GET …/external_tools → { id, name, host }. `host` comes from
+   * the tool's `domain` (which may be a bare host or a URL) or else its launch
+   * URL, lower-cased; null when neither is usable.
+   * @param {any} raw
+   * @returns {{ id: string, name: string, host: string|null }}
+   */
+  function externalTool(raw) {
+    /** @param {any} v */
+    const hostOf = (v) => {
+      const s = String(v || '').trim();
+      if (!s) return null;
+      try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`).hostname.toLowerCase() || null; } catch { return null; }
+    };
+    return { id: String(raw?.id ?? ''), name: String(raw?.name || ''), host: hostOf(raw?.domain) || hostOf(raw?.url) };
   }
 
   /** @returns {Submission|null} */
@@ -791,7 +830,7 @@
   Gesso.normalize = {
     user, course, submission, deriveStatus, assignment, assignmentGroup, plannerItem, announcement, textSnippet,
     override, plannerNote, plannableType, isSnoozeText, SNOOZE_MARK,
-    module, moduleItem, folder, file, announcementFull,
+    module, moduleItem, folder, file, announcementFull, navTools, externalTool,
     assignmentDetail, submissionDetail, attachment, discussionTopic, fileName, decodeEntities, peerReviewFromUrl, calendarEvent,
   };
 })();

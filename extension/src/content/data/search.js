@@ -8,7 +8,7 @@
  *
  * Index sources:
  *   - actions (theme, refresh, add to-do, shortcuts…) and main views
- *   - courses, and each course's tabs ("CSCI110 Files")
+ *   - courses, and each course's tabs ("CSCI110 Files"; "CSCI110 Recordings" when it has Panopto)
  *   - work items (assignments, quizzes, discussions, to-dos, peer reviews)
  *   - module items and pages, from modules already loaded for a course
  *   - files, from folders already opened (the palette doesn't crawl Files)
@@ -134,8 +134,8 @@
   /**
    * Everything the palette can jump to.
    * @param {any} state  store state
-   * @param {{ modules?: Record<string, any[]>, files?: { courseId: string, folderId: string, file: any }[] }} [extras]
-   *   modules by course id; files from opened folders
+   * @param {{ modules?: Record<string, any[]>, files?: { courseId: string, folderId: string, file: any }[], toolDirectory?: Map<string, any> }} [extras]
+   *   modules by course id; files from opened folders; tool lists loaded so far (Gesso.tools.directory())
    * @param {Date} [now]
    * @returns {Entry[]}
    */
@@ -154,6 +154,8 @@
       for (const [tab, name, icon] of TABS) {
         out.push({ id: `tab:${c.id}:${tab}`, kind: 'tab', title: `${label(c)} ${name}`, href: `#/courses/${c.id}/${tab}`, icon, color: c.color });
       }
+      const rec = Gesso.tools.recordings(c, extras.toolDirectory || new Map());
+      if (rec) out.push({ id: `tab:${c.id}:recordings`, kind: 'tab', title: `${label(c)} Recordings`, href: `#/courses/${c.id}/recordings`, icon: 'video', color: c.color, keywords: `${rec.label} panopto lectures videos` });
     }
 
     // Work items. Upcoming, undone work ranks higher for empty and short queries.

@@ -166,6 +166,7 @@
         hint: route.query.get('hint'),
         data: state.data,
         folders: (courseId) => Gesso.resources.entry(`folders:${courseId}`)?.data || null,
+        recordingsTool: (course) => Gesso.tools.recordings(course, Gesso.tools.directory())?.toolId || null,
       });
       history.replaceState(null, '', `#${target}`); // the /open URL never stays in history
       route = Gesso.router.parse();
