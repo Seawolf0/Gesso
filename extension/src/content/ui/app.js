@@ -6,6 +6,9 @@
 (() => {
   const { h, replace } = Gesso.dom;
   const { store } = Gesso;
+  // This copy's own modules: a newer copy in the same script context replaces Gesso.sync & co.,
+  // and this copy standing down must stop its own, not the newer copy's.
+  const own = { sync: Gesso.sync, summary: Gesso.summary, submitSection: Gesso.submitSection };
 
   /** Install all style sheets into the shadow root. */
   function installStyles(/** @type {ShadowRoot} */ root) {
@@ -293,11 +296,11 @@
       isStale: () => Gesso.sync.isStale(),
       onStale: () => Gesso.sync.refresh(),
       // A newer copy of the content script owns the page now: stop rendering, syncing and writing.
-      onRetire: () => { retired = true; unsubscribe(); Gesso.sync.disable(); Gesso.summary?.stop?.(); },
+      onRetire: () => { retired = true; unsubscribe(); own.sync.disable(); own.summary?.stop?.(); own.submitSection?.standDown?.(); },
     });
-    // Startup counts too: verify the first paint is actually visible (only in a visible tab;
-    // a background tab is checked when it's shown).
-    if (document.visibilityState !== 'hidden') Gesso.health.verifyStartup();
+    // Startup counts too: verify the first paint is actually visible (a background tab is
+    // checked when it's shown).
+    Gesso.health.verifyStartup();
   }
 
   /** Navigation memory shared with views (e.g. detail views' "Back"). */

@@ -8,8 +8,11 @@
  *   GET …/assignments/:id   +   GET …/assignments/:id/submissions/:userId
  * (cached as resource `assignment:<course>:<id>`, fresh for 60 s).
  *
- * Submitting happens in Canvas ("Submit in Canvas"). Quizzes and external
- * tools (LTI) can't run here, so they get a summary + "open in Canvas".
+ * Submitting: when the assignment takes a type switched on in Settings →
+ * Submitting, an inline "Submit" section (ui/submit-section.js) sits under
+ * the instructions, and the header's Submit button jumps to it. Otherwise
+ * "Submit in Canvas". Quizzes and external tools (LTI) can't run here, so
+ * they get a summary + "open in Canvas".
  */
 (() => {
   const { h } = Gesso.dom;
@@ -80,11 +83,11 @@
     const sub = full ? a.submissionDetail : null;
     const now = new Date();
     a = { ...a, staleDue: Gesso.derive.isStaleDate(a.dueAt, course, now) }; // copied-course leftover date (copy; don't mutate cache)
+    const section = submitSection(course, a, sub, full, state, nativeUrl, now);
 
     return h('article', { class: 'adetail', 'aria-labelledby': 'detail-title' },
       crumbs(course, a),
-      header(course, a, sub, nativeUrl, Gesso.derive.workItems(state.data, state.settings.hiddenCourses).find((i) => i.key === `assignment:${aid}`),
-        full && state.data.user?.id ? { course, userId: state.data.user.id } : null),
+      header(course, a, sub, nativeUrl, Gesso.derive.workItems(state.data, state.settings.hiddenCourses).find((i) => i.key === `assignment:${aid}`), section),
       a.locked && full && lockBanner(a),
       res.error && !res.data && h('div', { class: 'banner banner--warn', role: 'status' },
         icon('alert', { size: 18 }),
@@ -95,6 +98,7 @@
       h('div', { class: 'adetail__grid' },
         h('div', { class: 'stack' },
           descriptionPanel(a, full),
+          section?.el,
           full && a.rubric && a.rubric.length > 0 && rubricPanel(a, sub),
           full && commentsPanel(sub),
         ),
@@ -123,10 +127,26 @@
   }
 
   /**
-   * The main call to action, labelled for what happens. Text/URL assignments
-   * can be submitted here; everything else links to Canvas.
+   * The inline Submit section, when the full details are loaded and the
+   * assignment takes a type switched on in Settings → Submitting (it then
+   * also says why it can't be submitted right now, e.g. locked). Null otherwise.
    */
-  function primaryAction(/** @type {any} */ a, /** @type {any} */ sub, /** @type {string} */ nativeUrl, /** @type {any} */ submitCtx = null) {
+  function submitSection(/** @type {any} */ course, /** @type {any} */ a, /** @type {any} */ sub, /** @type {boolean} */ full, /** @type {any} */ state, /** @type {string} */ nativeUrl, /** @type {Date} */ now) {
+    const userId = state.data.user?.id;
+    if (!full || !userId || a.layout !== 'assignment') return null;
+    const enabled = Gesso.submit.enabledTypes(state.settings);
+    if (!a.submissionTypes.some((/** @type {string} */ t) => enabled.has(t))) return null;
+    const sec = Gesso.submitSection.forAssignment(course.id, a.id);
+    sec.holdFocus(); // the section is about to move into the rebuilt view
+    sec.update({ course, a, sub, userId, nativeUrl, settings: state.settings, now });
+    return sec;
+  }
+
+  /**
+   * The main call to action, labelled for what happens. With the inline
+   * Submit section, "Submit" jumps to it; everything else links to Canvas.
+   */
+  function primaryAction(/** @type {any} */ a, /** @type {any} */ sub, /** @type {string} */ nativeUrl, /** @type {any} */ section = null) {
     const attemptsUsed = sub?.attempt ?? 0;
     const unlimited = a.allowedAttempts == null || a.allowedAttempts < 0;
     const attemptsLeft = unlimited || attemptsUsed < a.allowedAttempts;
@@ -139,17 +159,14 @@
     if (a.locked) return h('span', { class: 'btn btn--primary', 'aria-disabled': 'true', title: 'Locked' }, icon('lock', { size: 13 }), 'Locked');
     if (!attemptsLeft) return h('span', { class: 'pill' }, 'No attempts left');
     const submitted = !!(sub?.submittedAt || a.submission?.submittedAt);
-    // Full details loaded (fresh attempt count) + a type switched on in Settings → submit in Gesso.
-    // Files: "Submit from Gesso"; text/URL: Experimental. Both off by default.
-    const enabled = Gesso.submit.enabledTypes(Gesso.store.get().settings);
-    if (submitCtx && enabled.size && Gesso.submit.eligibility(a, sub, undefined, enabled).ok) {
-      return h('button', { class: 'btn btn--primary', type: 'button', 'data-fkey': 'detail-primary', onClick: () => Gesso.submitUi.open({ ...submitCtx, a, sub, nativeUrl }) },
+    if (section && section.state().ctx?.el.ok) {
+      return h('button', { class: 'btn btn--primary', type: 'button', 'data-fkey': 'detail-primary', onClick: () => section.reveal() },
         icon('upload', { size: 13 }), submitted ? 'Resubmit' : 'Submit');
     }
     return btn(submitted ? 'Resubmit in Canvas' : 'Submit in Canvas', nativeUrl);
   }
 
-  function header(/** @type {any} */ course, /** @type {any} */ a, /** @type {any} */ sub, /** @type {string} */ nativeUrl, /** @type {any} */ item, /** @type {any} */ submitCtx) {
+  function header(/** @type {any} */ course, /** @type {any} */ a, /** @type {any} */ sub, /** @type {string} */ nativeUrl, /** @type {any} */ item, /** @type {any} */ section) {
     return h('header', { class: 'adetail__head panel', style: { '--c': course.color } },
       h('span', { class: 'adetail__kind', 'aria-hidden': 'true' }, icon(ui.kindIcon(a.kind), { size: 20 })),
       h('div', { class: 'adetail__titles' },
@@ -164,7 +181,7 @@
           a.gradePending && ui.pill('Grade not posted yet', 'info'))),
       h('div', { class: 'adetail__actions' },
         Gesso.plannerUi?.detailActions(item), // mark done / snooze, saved to Canvas
-        primaryAction(a, sub, nativeUrl, submitCtx),
+        primaryAction(a, sub, nativeUrl, section),
         h('a', { class: 'btn', href: nativeUrl, 'data-fkey': 'detail-open' }, 'Open in Canvas', icon('external', { size: 13 }))),
     );
   }

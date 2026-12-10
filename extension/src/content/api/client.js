@@ -54,10 +54,21 @@
   /** Latest observed X-Rate-Limit-Remaining (for debugging / UI). */
   let lastRemaining = /** @type {number|null} */ (null);
 
-  /** Run `task` when a slot is free. */
-  function schedule(/** @type {() => Promise<any>} */ task) {
+  /**
+   * Run `task` when a slot is free. An aborted `signal` takes a task that is
+   * still waiting out of the queue (rejecting with an AbortError), so a caller
+   * with a deadline is never stuck behind other requests.
+   * @param {() => Promise<any>} task @param {AbortSignal} [signal]
+   */
+  function schedule(task, signal) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(abortError()); return; }
+      const onAbort = () => {
+        const i = waiting.indexOf(start);
+        if (i >= 0) { waiting.splice(i, 1); reject(abortError()); }
+      };
       const start = async () => {
+        signal?.removeEventListener('abort', onAbort);
         active++;
         const wait = Math.max(0, lastStart + spacingMs - Date.now());
         if (wait) await sleep(wait);
@@ -71,10 +82,13 @@
           pump();
         }
       };
+      signal?.addEventListener('abort', onAbort, { once: true });
       waiting.push(start);
       pump();
     });
   }
+
+  const abortError = () => Object.assign(new Error('Cancelled'), { name: 'AbortError' });
 
   function pump() {
     while (active < concurrency && waiting.length) {
@@ -154,10 +168,16 @@
 
   /**
    * One HTTP request with retries. Returns { data, headers }.
+   *
+   * Each try has a time limit (`cfg.timeoutMs`) that covers the whole answer,
+   * body included, and starts when the request leaves the queue. `signal`
+   * cancels it at any point, queued or in flight (AbortError, never retried).
+   * `retry: false` sends it once: for writes that must not happen twice, like
+   * a submission, where a timeout or 5xx may still have been recorded.
    * @param {string} url absolute URL
-   * @param {{ method?: string, body?: any }} [opts]
+   * @param {{ method?: string, body?: any, signal?: AbortSignal, retry?: boolean }} [opts]
    */
-  async function request(url, { method = 'GET', body } = {}) {
+  async function request(url, { method = 'GET', body, signal, retry = true } = {}) {
     assertSameOrigin(url);
     /** @type {Record<string,string>} */
     const headers = { Accept: ACCEPT };
@@ -168,14 +188,17 @@
     }
 
     for (let attempt = 0; ; attempt++) {
+      /** @type {Response} */
       let res;
+      let text = '';
       try {
-        // The timeout starts when the request leaves the queue, not while it waits.
-        res = await schedule(async () => {
+        ({ res, text } = await schedule(async () => {
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);
+          const onAbort = () => ctrl.abort();
+          signal?.addEventListener('abort', onAbort, { once: true });
           try {
-            return await fetch(url, {
+            const r = await fetch(url, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
@@ -183,13 +206,16 @@
               cache: 'no-store',
               signal: ctrl.signal,
             });
+            return { res: r, text: r.status === 204 ? '' : await r.text() };
           } finally {
             clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
           }
-        });
+        }, signal));
       } catch (err) {
+        if (signal?.aborted) throw abortError();
         const timedOut = /** @type {any} */ (err)?.name === 'AbortError';
-        if (attempt < 1) { await sleep(800); continue; } // one retry for flaky networks
+        if (retry && attempt < 1) { await sleep(800); continue; } // one retry for flaky networks
         throw new CanvasApiError(timedOut ? 'Canvas took too long to respond.' : 'Network error — are you offline?', {
           kind: timedOut ? 'timeout' : 'network', url,
         });
@@ -197,7 +223,7 @@
       observeRateLimit(res.headers);
 
       // Throttled. Canvas documents 429; older instances used 403 + "Rate Limit Exceeded".
-      const throttled = res.status === 429 || (res.status === 403 && (await peekText(res)).includes('Rate Limit Exceeded'));
+      const throttled = res.status === 429 || (res.status === 403 && text.includes('Rate Limit Exceeded'));
       if (throttled) {
         if (attempt >= cfg.maxRetries) {
           throw new CanvasApiError('Canvas is rate-limiting requests. Try again in a minute.', { kind: 'rate_limit', status: res.status, url });
@@ -211,18 +237,17 @@
         // Canvas uses 401 for two different things: no session
         // ({"status":"unauthenticated"}) and "you may not see this"
         // ({"status":"unauthorized"}, e.g. a course with Files turned off).
-        const body = await peekText(res);
-        if (/"status"\s*:\s*"unauthorized"|not authorized/i.test(body)) {
+        if (/"status"\s*:\s*"unauthorized"|not authorized/i.test(text)) {
           throw new CanvasApiError("You don't have access to this in Canvas.", { kind: 'forbidden', status: 401, url });
         }
         throw new CanvasApiError("You're logged out of Canvas.", { kind: 'auth', status: 401, url });
       }
       if (res.status === 403) throw new CanvasApiError('Canvas denied access to this resource.', { kind: 'forbidden', status: 403, url });
       if (res.status === 404) throw new CanvasApiError('Not found.', { kind: 'not_found', status: 404, url });
-      if (res.status >= 500 && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
+      if (res.status >= 500 && retry && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
       if (!res.ok) {
         // Canvas usually explains a 400/422 ({"errors":[{"message":…}]} or {"message":…}); pass that on.
-        const detail = canvasErrorMessage(await peekText(res));
+        const detail = canvasErrorMessage(text);
         throw new CanvasApiError(`Canvas returned HTTP ${res.status}${detail ? `: ${detail}` : '.'}`, { kind: 'http', status: res.status, url });
       }
 
@@ -233,7 +258,6 @@
       }
       if (res.status === 204) return { data: null, headers: res.headers };
 
-      const text = await res.text();
       try {
         return { data: text ? JSON.parse(text.replace(/^while\(1\);/, '')) : null, headers: res.headers };
       } catch {
@@ -257,11 +281,6 @@
     }
   }
 
-  /** Read a response body without consuming the original (for 403 sniffing). */
-  async function peekText(/** @type {Response} */ res) {
-    try { return await res.clone().text(); } catch { return ''; }
-  }
-
   // ---------------------------------------------------------------------------
   // Public API
   // ---------------------------------------------------------------------------
@@ -269,9 +288,14 @@
   /** In-flight GET de-duplication: identical concurrent GETs share one request. */
   const inflight = new Map();
 
-  /** GET a single (non-paginated) resource. */
-  function get(/** @type {string} */ path, /** @type {any} */ params) {
+  /**
+   * GET a single (non-paginated) resource. With `opts.signal` the request is
+   * its own (not shared), so cancelling it can't fail another caller.
+   * @param {string} path @param {any} [params] @param {{ signal?: AbortSignal }} [opts]
+   */
+  function get(path, params, opts = {}) {
     const url = buildUrl(path, params);
+    if (opts.signal) return request(url, { signal: opts.signal }).then((r) => r.data);
     if (inflight.has(url)) return inflight.get(url);
     const p = request(url).then((r) => r.data).finally(() => inflight.delete(url));
     inflight.set(url, p);
@@ -295,9 +319,13 @@
     return out;
   }
 
-  /** POST/PUT/DELETE with CSRF. `body` is sent as JSON. */
-  function write(/** @type {'POST'|'PUT'|'DELETE'} */ method, /** @type {string} */ path, /** @type {any} */ body) {
-    return request(buildUrl(path), { method, body }).then((r) => r.data);
+  /**
+   * POST/PUT/DELETE with CSRF. `body` is sent as JSON.
+   * @param {'POST'|'PUT'|'DELETE'} method @param {string} path @param {any} [body]
+   * @param {{ signal?: AbortSignal, retry?: boolean }} [opts]  see request()
+   */
+  function write(method, path, body, opts = {}) {
+    return request(buildUrl(path), { method, body, signal: opts.signal, retry: opts.retry }).then((r) => r.data);
   }
 
   Gesso.api = Gesso.api || {};

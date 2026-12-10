@@ -65,6 +65,8 @@
     const host = document.createElement('div');
     host.id = 'gesso-root';
     Gesso.own.add(host); // registered before it's in the page, so no observer ever sees it as foreign
+    // When this copy mounted: when two copies share a script context (and so a token), the later one wins.
+    host.setAttribute('data-gesso-born', String(Date.now() + Math.random()));
     host.setAttribute('data-theme', light ? 'light' : 'dark');
     // The last theme's exact colors, so the first frame isn't the default theme.
     Gesso.appearance.paintFromMirror(host);

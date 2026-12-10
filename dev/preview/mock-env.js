@@ -501,22 +501,43 @@
   // XMLHttpRequest for the storage origin (uploads use XHR for progress/cancel).
   // window.__mockUploadDelay = ms per file (progress in 4 ticks; cancellable);
   // window.__mockUploadFailNext = n fails the next n sends with a network error.
+  // Stalls: window.__mockUploadNoProgress = true never reports progress and
+  // never answers (until aborted); __mockUploadStallAt = 0.5 reports progress up
+  // to 50%, then nothing; __mockUploadNoProgressEvents = true reports no progress
+  // but answers normally; __mockUploadHangAfterSend = true sends every byte, then
+  // never answers. Each can be a number n: applies to the next n sends only.
   const RealXHR = window.XMLHttpRequest;
+  /** Read a once-or-always flag: true (always) or a count of sends left. */
+  const takeFlag = (name) => {
+    const v = window[name];
+    if (v === true) return true;
+    if (typeof v === 'number' && v > 0) { window[name] = v - 1; return true; }
+    return false;
+  };
   class MockXHR {
-    constructor() { this.upload = { onprogress: null }; this.status = 0; this.responseText = ''; this.responseURL = ''; this.withCredentials = false; this._h = new Headers(); this._aborted = false; }
+    constructor() { this.upload = { onprogress: null, onload: null }; this.status = 0; this.responseText = ''; this.responseURL = ''; this.withCredentials = false; this._h = new Headers(); this._aborted = false; }
     open(method, url) { this._url = new URL(url); if (this._url.origin !== 'https://mock-uploads.example') { this._real = new RealXHR(); this._real.open(method, url); } }
     getResponseHeader(n) { return this._real ? this._real.getResponseHeader(n) : this._h.get(n); }
-    abort() { if (this._real) return this._real.abort(); if (this._done) return; this._aborted = true; this._done = true; this.onabort?.(); }
+    abort() { if (this._real) return this._real.abort(); if (this._done) return; this._aborted = true; this._done = true; this._wake?.(); this.onabort?.(); }
+    /** Wait until aborted (a stalled connection). */
+    _hang() { return new Promise((r) => { this._wake = r; }); }
     async send(body) {
       if (this._real) { Object.assign(this._real, { onload: this.onload, onerror: this.onerror, onabort: this.onabort }); return this._real.send(body); }
+      window.__mockUploadSends = (window.__mockUploadSends || 0) + 1;
       const total = [...body.entries()].pop()[1].size || 1;
       const delay = window.__mockUploadDelay || 0;
+      if (takeFlag('__mockUploadNoProgress')) { await this._hang(); return; }
+      const stallAt = window.__mockUploadStallAt;
+      const silent = takeFlag('__mockUploadNoProgressEvents');
       for (let i = 1; i <= 4; i++) {
         if (delay) await new Promise((r) => setTimeout(r, delay / 4));
         if (this._aborted) return;
-        this.upload.onprogress?.({ lengthComputable: true, loaded: Math.round(total * i / 4), total });
+        if (stallAt != null && i / 4 > stallAt) { window.__mockUploadStallAt = undefined; await this._hang(); return; }
+        if (!silent) this.upload.onprogress?.({ lengthComputable: true, loaded: Math.round(total * i / 4), total });
       }
       if (this._aborted) return;
+      if (!silent) this.upload.onload?.();
+      if (takeFlag('__mockUploadHangAfterSend')) { await this._hang(); return; }
       if (window.__mockUploadFailNext > 0) { window.__mockUploadFailNext--; this._done = true; this.onerror?.(); return; }
       let res;
       try { res = await storageServer(this._url, { body, credentials: this.withCredentials ? 'include' : 'omit' }); }
@@ -553,6 +574,8 @@
       body: t === 'online_text_entry' ? `<div class="sanitized">${b.submission.body}</div>` : null,
       url: t === 'online_url' ? (/^https?:/.test(b.submission.url) ? b.submission.url : `http://${b.submission.url}`) : null,
       late: !!(a.due_at && Date.parse(a.due_at) < Date.now()) };
+    // Like Canvas, every attempt stays in submission_history.
+    rec.submission_history = [...(prev.submission_history || []), { attempt: rec.attempt, submitted_at: rec.submitted_at, submission_type: t, late: rec.late, attachments, score: null, grade: null }];
     if (!window.__mockSubmitBroken) mockSubs[`${m[1]}:${m[2]}`] = rec;
     return json(200, { ...prev, ...rec });
   }
@@ -562,8 +585,12 @@
   // 'json' (201 with the file JSON), 'opaque' (nothing readable → find by name),
   // 'cors' (the browser blocks the cross-origin POST), 'truncate' (stores fewer bytes).
   const mockFiles = window.__mockFiles = { nextId: 7000, pending: {}, files: [], folders: [] };
+  // window.__mockUploadPending = n: the stored file reads as upload_status "pending" for its next n reads (Infinity: forever).
   const fileJson = (f) => ({ id: f.id, display_name: f.name, filename: f.name, size: f.bytes.byteLength, 'content-type': f.type, folder_id: f.folderId,
+    upload_status: f.pending > 0 ? 'pending' : 'success',
     url: `https://umd.instructure.com/files/${f.id}/download?download_frd=1&verifier=v${f.id}` });
+  /** A read of the file (create_success or files/:id): counts down its pending reads. */
+  const readFile = (f) => { const j = fileJson(f); if (f.pending > 0) f.pending--; return j; };
   function uploadsApi(method, p, b, url) {
     let m;
     if (method === 'GET' && p === '/api/v1/users/self/files/quota') return json(200, { quota: 524288000, quota_used: 1200000 });
@@ -580,13 +607,13 @@
     }
     if (method === 'GET' && (m = p.match(/^\/api\/v1\/files\/(\d+)\/create_success$/))) {
       const f = mockFiles.files.find((x) => String(x.id) === m[1]);
-      return f ? json(200, fileJson(f)) : json(404, { errors: [{ message: 'not found' }] });
+      return f ? json(200, readFile(f)) : json(404, { errors: [{ message: 'not found' }] });
     }
     if ((m = p.match(/^\/api\/v1\/files\/(\d+)$/))) {
       const f = mockFiles.files.find((x) => String(x.id) === m[1] && !x.deleted);
       if (!f) return json(404, { errors: [{ message: 'not found' }] });
-      if (method === 'DELETE') f.deleted = true;
-      return json(200, fileJson(f));
+      if (method === 'DELETE') { f.deleted = true; return json(200, fileJson(f)); }
+      return json(200, readFile(f));
     }
     if (method === 'GET' && (m = p.match(/^\/api\/v1\/users\/self\/folders\/by_path\/(.+)$/))) {
       const folder = mockFiles.folders.find((x) => x.name === decodeURIComponent(m[1]) && !x.deleted);
@@ -623,7 +650,7 @@
     if (mode === 'truncate') bytes = bytes.slice(0, Math.max(0, bytes.byteLength - 3));
     let folder = mockFiles.folders.find((x) => x.name === pend.path && !x.deleted);
     if (!folder) { folder = { id: `fo${n}`, name: pend.path }; mockFiles.folders.push(folder); }
-    const f = { id: n, name: pend.name, type: pend.type, bytes, folderId: folder.id, forAssignment: pend.forAssignment || null };
+    const f = { id: n, name: pend.name, type: pend.type, bytes, folderId: folder.id, forAssignment: pend.forAssignment || null, pending: window.__mockUploadPending || 0 };
     mockFiles.files.push(f);
     delete mockFiles.pending[n];
     if (mode === 'json') return new Response(JSON.stringify(fileJson(f)), { status: 201, headers: { 'Content-Type': 'application/json' } });
@@ -710,10 +737,26 @@
     // ?fail=auth, or set window.__mockFail = 'auth' later to simulate the session expiring mid-visit.
     if (params.get('fail') === 'auth' || window.__mockFail === 'auth') return new Response('{"status":"unauthenticated"}', { status: 401, headers: { 'Content-Type': 'application/json' } });
     const method = (init && init.method) || 'GET';
+    // Stalls: window.__mockHang = (method, path) => true makes that request never
+    // answer (it rejects only when aborted, like a real fetch). window.__mockAfterWrite =
+    // (method, path) => 'hang' | 500 lets a write take effect, then hang or fail.
+    const neverAnswer = () => new Promise((_, reject) => {
+      const sig = init?.signal;
+      if (sig?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+      sig?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+    if (window.__mockHang?.(method, url.pathname)) {
+      if (method !== 'GET') window.__mockWrites.push({ method, path: url.pathname, body: init.body ? JSON.parse(init.body) : null, hung: true });
+      return neverAnswer();
+    }
     if (method !== 'GET') {
       const body = init.body ? JSON.parse(init.body) : null;
       window.__mockWrites.push({ method, path: url.pathname, body, csrf: init.headers?.['X-CSRF-Token'] || null });
-      return plannerWrite(method, url.pathname, body || {}) || submissionWrite(url.pathname, body) || uploadsApi(method, url.pathname, body || {}, url) || new Response(null, { status: 204 });
+      const res = plannerWrite(method, url.pathname, body || {}) || submissionWrite(url.pathname, body) || uploadsApi(method, url.pathname, body || {}, url) || new Response(null, { status: 204 });
+      const after = window.__mockAfterWrite?.(method, url.pathname);
+      if (after === 'hang') return neverAnswer();
+      if (typeof after === 'number') return json(after, { errors: [{ message: `mock: HTTP ${after} after the write took effect` }] });
+      return res;
     }
     const up = uploadsApi('GET', url.pathname, null, url);
     if (up) return up;

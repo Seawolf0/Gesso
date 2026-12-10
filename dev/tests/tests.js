@@ -1292,6 +1292,8 @@
 
   // ---- text/URL submission ----------------------------------
   const SB = Gesso.submit;
+  const TM = Gesso.steps.TIMING;
+  Object.assign(TM, { verifyGapMs: 20, retryDelayMs: 20, pendingPollMs: 20 });
   await test('submit: eligibility (types, locks, attempts, late, group)', () => {
     const now = new Date('2026-11-20T12:00:00Z');
     const a = { layout: 'assignment', submissionTypes: ['online_upload', 'online_text_entry'], allowedAttempts: 2, dueAt: '2026-11-21T04:59:00Z', unlockAt: null, lockAt: null, locked: false, groupAssignment: true, submission: null };
@@ -1307,21 +1309,24 @@
     eq(SB.eligibility({ ...a, lockAt: '2026-11-20T11:00:00Z' }, null, now).reason, 'This assignment is closed for submissions.');
     eq(SB.eligibility({ ...a, unlockAt: '2026-11-25T00:00:00Z' }, null, now).ok, false);
   });
-  await test('submit: each type has its own switch; only file upload is verified', () => {
+  await test('submit: one switch per type (File, Text, URL), all off by default; the old experimental switch migrates', () => {
     const now = new Date('2026-11-20T12:00:00Z');
-    const a = { layout: 'assignment', submissionTypes: ['online_upload', 'online_text_entry', 'online_url'], allowedAttempts: -1, locked: false, submission: null };
-    eq([...SB.enabledTypes({})], [], 'both off by default');
-    eq([...SB.enabledTypes({ submitFiles: true })], ['online_upload']);
-    eq([...SB.enabledTypes({ experimentalSubmit: true })].sort(), ['online_text_entry', 'online_url']);
-    eq(SB.eligibility(a, null, now, SB.enabledTypes({ submitFiles: true })).types, ['online_upload'], 'files only');
-    eq(SB.eligibility(a, null, now, SB.enabledTypes({ experimentalSubmit: true })).types, ['online_text_entry', 'online_url'], 'text and URL only');
+    const a = { layout: 'assignment', submissionTypes: ['online_url', 'online_text_entry', 'online_upload'], allowedAttempts: -1, locked: false, submission: null };
+    eq([...SB.enabledTypes({})], [], 'all off by default');
+    eq([...SB.enabledTypes({ submitFiles: true, submitText: true, submitUrl: true })].sort(), ['online_text_entry', 'online_upload', 'online_url']);
+    eq(SB.eligibility(a, null, now, SB.enabledTypes({ submitText: true })).types, ['online_text_entry'], 'text only');
+    eq(SB.eligibility(a, null, now, SB.enabledTypes({ submitUrl: true, submitFiles: true })).types, ['online_upload', 'online_url'], 'File before URL, whatever Canvas’s order');
+    eq(SB.eligibility(a, null, now).types, ['online_upload', 'online_text_entry', 'online_url'], 'segmented order File / Text / Website URL');
     const off = SB.eligibility({ ...a, submissionTypes: ['online_text_entry'] }, null, now, SB.enabledTypes({ submitFiles: true }));
     eq([off.ok, off.reason], [false, 'Submitting this kind of work from Gesso is turned off in Settings.']);
-    eq([SB.isVerified('online_upload'), SB.isVerified('online_text_entry'), SB.isVerified('online_url')], [true, false, false]);
-    // Settings: off by default; an earlier opt-in to the old single switch keeps file submission.
-    eq(Gesso.settings.normalize({}).submitFiles, false);
-    eq(Gesso.settings.normalize({ experimentalSubmit: true }).submitFiles, true, 'migrated opt-in');
-    eq(Gesso.settings.normalize({ experimentalSubmit: true, submitFiles: false }).submitFiles, false, 'explicit off kept');
+    ok(!('isVerified' in SB) && !('VERIFIED' in SB), 'no unverified types any more');
+    // Settings: off by default; the old experimental switch was an explicit opt-in.
+    const n = (x) => { const v = Gesso.settings.normalize(x); return [v.submitFiles, v.submitText, v.submitUrl, 'experimentalSubmit' in v]; };
+    eq(n({}), [false, false, false, false]);
+    eq(n({ experimentalSubmit: true }), [true, true, true, false], 'before 1.2.1: one switch for all three');
+    eq(n({ experimentalSubmit: true, submitFiles: false }), [false, true, true, false], '1.2.1–1.3: files had their own switch');
+    eq(n({ experimentalSubmit: false, submitFiles: true }), [true, false, false, false]);
+    eq(n({ experimentalSubmit: true, submitText: false, submitUrl: true }), [true, false, true, false], 'explicit choices kept');
   });
   await test('submit: text → safe HTML, plain-text comparison, URL normalization', () => {
     eq(SB.textToHtml('Hello <b>world</b> & "you"\n\nSecond\nline'), '<p>Hello &lt;b&gt;world&lt;/b&gt; &amp; &quot;you&quot;</p><p>Second<br>line</p>');
@@ -1509,6 +1514,242 @@
     finally { window.__mockSubmitWrongFiles = false; }
     eq([r.ok, r.posted], [false, true]);
     ok(/different files/.test(r.problems.join(' ')), r.problems.join(' '));
+  });
+
+  // ---- stalls end in success or a clear error that names the step ----
+  /** Run `fn` with shorter time limits, then put them back. */
+  const withTiming = async (over, fn) => {
+    const saved = { ...TM };
+    Object.assign(TM, over);
+    try { return await fn(); } finally { Object.assign(TM, saved); }
+  };
+  /** Clear every stall hook the mock knows. */
+  const resetStalls = () => {
+    for (const k of ['__mockUploadNoProgress', '__mockUploadStallAt', '__mockUploadNoProgressEvents', '__mockUploadHangAfterSend', '__mockUploadPending', '__mockHang', '__mockAfterWrite']) window[k] = undefined;
+  };
+  /** No entry may be left looking busy once a run has returned. */
+  const noneBusy = (entries) => ok(entries.every((e) => !['queued', 'uploading', 'retrying'].includes(e.status)), `left busy: ${entries.map((e) => e.status)}`);
+  const lastRun = () => Gesso.steps.runs()[0];
+  const runSteps = (run) => run.entries.map((e) => `${e.step}:${e.status}`);
+  const filesRun = (entries, hooks) => SB.submitFiles({ courseId: '101', assignmentId: '1', userId: '1', entries, title: 'Project 3' }, hooks);
+  const SHORT = { stallMs: 300, serverMs: 300, slotMs: 300, confirmMs: 500, readMs: 300, submitMs: 300, minBytesPerSec: 1e9 };
+
+  await test('stall: no upload progress at all → step 2 fails naming the step (after one automatic retry); nothing submitted', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockUploadNoProgress = true;
+    const entries = [SB.entryFor(fileOf('A.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    eq([r.ok, r.stage, r.posted], [false, 'upload', false]);
+    eq([entries[0].status, entries[0].failedStep], ['failed', 'upload']);
+    ok(/The upload of A\.java stalled: no progress at all/.test(entries[0].error), entries[0].error);
+    eq(slotWrites().length, 2, 'retried once with a fresh slot');
+    eq(subWrites().length, 0, 'nothing submitted');
+    noneBusy(entries);
+    ok(runSteps(lastRun()).filter((x) => x === 'upload:fail').length === 2, runSteps(lastRun()).join(' '));
+  }));
+  await test('stall: progress stops part-way → "stuck at 50%", and the automatic retry finishes it', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockUploadStallAt = 0.5; // the mock clears it after the first stall
+    const entries = [SB.entryFor(fileOf('B.java', 400))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    ok(r.ok, JSON.stringify(r));
+    ok(lastRun().entries.some((e) => e.status === 'fail' && /stuck at 50%/.test(e.detail)), 'the stall is in the log');
+    eq(slotWrites().length, 2);
+    eq(subWrites().length, 1);
+  }));
+  await test('stall: every byte sent, then the storage server never answers → a clear error, nothing submitted', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockUploadHangAfterSend = 2; // the first try and the retry
+    const entries = [SB.entryFor(fileOf('C.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    eq([r.ok, r.stage, entries[0].failedStep], [false, 'upload', 'upload']);
+    ok(/C\.java was sent, but the storage server didn’t answer within/.test(entries[0].error), entries[0].error);
+    eq(subWrites().length, 0);
+    noneBusy(entries);
+  }));
+  await test('stall: the browser reports no upload progress but the upload finishes → success (progress events aren’t required)', () => withTiming(SHORT, async () => {
+    window.__mockUploadNoProgressEvents = true;
+    const entries = [SB.entryFor(fileOf('D.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    ok(r.ok, JSON.stringify(r));
+    ok(lastRun().entries.some((e) => /reported no upload progress/.test(e.detail)), 'noted in the log');
+  }));
+  await test('stall: the slot request (step 1) never answers → it fails naming step 1; Retry then works', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockHang = (m, p) => m === 'POST' && /\/submissions\/self\/files$/.test(p);
+    const entries = [SB.entryFor(fileOf('E.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    eq([r.ok, r.stage, entries[0].failedStep], [false, 'upload', 'slot']);
+    ok(/Canvas didn’t answer the upload-slot request for E\.java within/.test(entries[0].error), entries[0].error);
+    eq(subWrites().length, 0, 'nothing submitted');
+    noneBusy(entries);
+    r = await filesRun(entries); // "Retry failed files"
+    ok(r.ok, `retry: ${JSON.stringify(r)}`);
+  }));
+  await test('stall: a file Canvas lists as "pending" is checked until done; pending forever → step 3 fails clearly', () => withTiming(SHORT, async () => {
+    window.__mockUploadPending = 2;
+    let entries = [SB.entryFor(fileOf('F.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    ok(r.ok, `pending twice, then done: ${JSON.stringify(r)}`);
+    ok(lastRun().entries.some((e) => /“pending”; checking again/.test(e.detail)), 'polled');
+    window.__mockWrites.length = 0;
+    window.__mockUploadPending = Infinity;
+    entries = [SB.entryFor(fileOf('G.java', 100))];
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    eq([r.ok, r.stage, entries[0].failedStep], [false, 'upload', 'confirm']);
+    ok(/Canvas didn’t confirm G\.java within .*still “pending”/.test(entries[0].error), entries[0].error);
+    eq(subWrites().length, 0);
+  }));
+  await test('stall: a queued file behind a hanging one still runs; the hung one fails; Retry re-sends only it', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockUploadNoProgress = 2; // H's first try and its retry hang
+    const entries = [SB.entryFor(fileOf('H.java', 100)), SB.entryFor(fileOf('I.java', 100))];
+    const seen = new Set();
+    let r;
+    try { r = await filesRun(entries, { onUpdate: () => seen.add(entries[1].status) }); } finally { resetStalls(); }
+    ok(seen.has('queued') && seen.has('uploading'), `I.java waited its turn, then started: ${[...seen]}`);
+    eq(entries.map((e) => e.status), ['failed', 'done']);
+    eq([r.stage, r.message], ['upload', '1 of 2 files didn’t upload. Nothing was submitted.']);
+    noneBusy(entries);
+    window.__mockWrites.length = 0;
+    r = await filesRun(entries);
+    ok(r.ok, JSON.stringify(r));
+    eq(slotWrites().length, 1, 'only H.java re-sent');
+  }));
+  await test('stall: reading the current submission hangs → nothing sent, a clear error; files back to ready', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockHang = (m, p) => m === 'GET' && /\/assignments\/1\/submissions\/1$/.test(p);
+    const entries = [SB.entryFor(fileOf('J.java', 100))];
+    let r;
+    try { r = await filesRun(entries); } finally { resetStalls(); }
+    eq([r.ok, r.stage, r.posted], [false, 'read', false]);
+    ok(/Canvas didn’t answer within .* when Gesso read your current submission/.test(r.message), r.message);
+    eq(entries[0].status, 'ready');
+    eq([slotWrites().length, subWrites().length], [0, 0]);
+  }));
+  await test('final step: the POST times out but Canvas recorded it → "Submitted" after the re-read, POST sent once', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockAfterWrite = (m, p) => (m === 'POST' && /\/assignments\/1\/submissions$/.test(p) ? 'hang' : null);
+    let r;
+    try { r = await filesRun([SB.entryFor(fileOf('K.java', 100))]); } finally { resetStalls(); }
+    ok(r.ok && r.recovered, JSON.stringify(r));
+    eq(subWrites().length, 1, 'never retried (a retry would be a second attempt)');
+    ok(runSteps(lastRun()).includes('submit:fail') && runSteps(lastRun()).includes('verify:ok'), runSteps(lastRun()).join(' '));
+  }));
+  await test('final step: a 500 after Canvas recorded it → "Submitted"; a timeout with nothing recorded → "nothing was submitted"', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockAfterWrite = (m, p) => (m === 'POST' && /\/assignments\/1\/submissions$/.test(p) ? 500 : null);
+    let r;
+    try { r = await filesRun([SB.entryFor(fileOf('L.java', 100))]); } finally { resetStalls(); }
+    ok(r.ok && r.recovered, `500 but recorded: ${JSON.stringify(r)}`);
+    eq(subWrites().length, 1, 'a 5xx is not retried');
+    window.__mockWrites.length = 0;
+    window.__mockHang = (m, p) => m === 'POST' && /\/assignments\/1\/submissions$/.test(p); // never reaches Canvas
+    try { r = await filesRun([SB.entryFor(fileOf('M.java', 100))]); } finally { resetStalls(); }
+    eq([r.ok, r.posted, r.stage], [false, false, 'submit']);
+    ok(/Canvas didn’t answer the submission within .* Canvas shows no new attempt \(checked again just now\), so nothing was submitted/.test(r.message), r.message);
+  }));
+  await test('final step: POST fine but the re-read never answers → "couldn’t confirm" (may be in Canvas); Check again confirms', () => withTiming(SHORT, async () => {
+    let posted = false;
+    window.__mockAfterWrite = (m, p) => { if (m === 'POST' && /\/assignments\/1\/submissions$/.test(p)) posted = true; return null; };
+    window.__mockHang = (m, p) => posted && m === 'GET' && /\/assignments\/1\/submissions\/1$/.test(p);
+    let r;
+    try { r = await filesRun([SB.entryFor(fileOf('N.java', 100))]); } finally { resetStalls(); }
+    eq([r.ok, r.posted, r.stage], [false, true, 'verify']);
+    ok(/Couldn’t re-read the submission/.test(r.problems.join(' ')), r.problems.join(' '));
+    const again = await SB.recheck({ courseId: '101', assignmentId: '1', userId: '1', before: r.before, sent: r.sent });
+    ok(again.ok && again.recovered, JSON.stringify(again));
+  }));
+  await test('final step, text: a timed-out POST that Canvas recorded is "Submitted"; one recorded but different is not', () => withTiming(SHORT, async () => {
+    delete window.__mockSubs['103:21'];
+    window.__mockAfterWrite = (m, p) => (m === 'POST' && /\/assignments\/21\/submissions$/.test(p) ? 'hang' : null);
+    let r;
+    try { r = await SB.submit({ courseId: '103', assignmentId: '21', userId: '1', type: 'online_text_entry', text: 'Recorded anyway.' }); } finally { resetStalls(); }
+    ok(r.ok && r.recovered && r.after.attempt === 1, JSON.stringify(r));
+    delete window.__mockSubs['103:21'];
+  }));
+  await test('cancel while reading the current submission: nothing uploaded or submitted; one run per assignment at a time', () => withTiming(SHORT, async () => {
+    window.__mockWrites.length = 0;
+    window.__mockHang = (m, p) => m === 'GET' && /\/assignments\/1\/submissions\/1$/.test(p);
+    const ctl = new AbortController();
+    const entries = [SB.entryFor(fileOf('O.java', 100))];
+    let r;
+    try {
+      const p = filesRun(entries, { signal: ctl.signal });
+      const second = await SB.submit({ courseId: '101', assignmentId: '1', userId: '1', type: 'online_text_entry', text: 'x' });
+      eq([second.ok, second.stage], [false, 'busy'], 'a second run for the same assignment is refused');
+      ok(SB.isRunning('101', '1'));
+      setTimeout(() => ctl.abort(), 50);
+      r = await p;
+    } finally { resetStalls(); }
+    eq([r.ok, r.cancelled, r.posted], [false, true, false]);
+    eq([slotWrites().length, subWrites().length], [0, 0]);
+    eq(entries[0].status, 'cancelled');
+    ok(!SB.isRunning('101', '1'), 'released');
+  }));
+  await test('client: a request waiting in the queue leaves it when cancelled; a hung request ends at its own deadline', async () => {
+    window.__mockHang = (m, p) => p === '/api/v1/test-hang';
+    const ctls = [1, 2, 3, 4, 5].map(() => new AbortController());
+    const settled = [];
+    try {
+      // Fill the queue (3 in flight + more waiting); the waiting ones must still be cancellable.
+      const ps = ctls.map((c, i) => client.get('/api/v1/test-hang', { n: i }, { signal: c.signal }).then(() => 'ok', (e) => e.name).then((v) => { settled[i] = v; }));
+      await new Promise((r) => setTimeout(r, 20));
+      ok(client.stats().queued >= 1, `some waiting: ${JSON.stringify(client.stats())}`);
+      ctls[4].abort();
+      await ps[4];
+      eq(settled[4], 'AbortError', 'left the queue at once');
+      for (const c of ctls) c.abort();
+      await Promise.all(ps);
+      eq(settled, ['AbortError', 'AbortError', 'AbortError', 'AbortError', 'AbortError']);
+      eq(client.stats().active, 0, 'slots freed');
+    } finally { resetStalls(); for (const c of ctls) c.abort(); }
+  });
+  await test('#/debug simulations: slot never answers, no progress (both send nothing), stays pending (uploads, cleans up)', async () => {
+    const sim = UP.SIM_TIMING;
+    const saved = { ...sim };
+    Object.assign(sim, { slotMs: 300, stallMs: 300, confirmMs: 500 });
+    try {
+      for (const [mode, stepRe, msgRe, sends] of [
+        ['slot-hang', /^Upload /, /Canvas didn’t answer the upload-slot request for .* within 0\.3 seconds/, false],
+        ['no-progress', /^Upload /, /stalled: no progress at all in 0\.3 seconds/, false],
+        ['pending', /^Upload /, /Canvas didn’t confirm .* still “pending”/, true],
+      ]) {
+        window.__mockWrites.length = 0;
+        const before = window.__mockFiles.files.length;
+        const r = await UP.selfTest(() => {}, { simulate: mode });
+        eq(r.ok, false, mode);
+        const bad = r.steps.find((x) => x.ok === false);
+        ok(stepRe.test(bad.label) && msgRe.test(bad.detail), `${mode}: ${bad.label} — ${bad.detail}`);
+        const slots = window.__mockWrites.filter((w) => w.path === '/api/v1/users/self/files').length;
+        eq(slots > 0, sends, `${mode}: sent to Canvas?`);
+        ok(window.__mockFiles.files.slice(before).every((f) => f.deleted), `${mode}: nothing left in Files`);
+        ok(Gesso.steps.runs()[0].outcome === 'failed', `${mode}: logged as failed`);
+      }
+    } finally { Object.assign(sim, saved); }
+  });
+  await test('steps: every step logged with a timestamp to the console and the #/debug log, secrets redacted', async () => {
+    const lines = [];
+    const orig = Gesso.log.info;
+    Gesso.log.info = (...a) => { lines.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')); };
+    let r;
+    try { r = await filesRun([SB.entryFor(fileOf('P.java', 100))]); } finally { Gesso.log.info = orig; }
+    ok(r.ok, JSON.stringify(r));
+    const run = lastRun();
+    eq(run.outcome, 'ok');
+    const order = [...new Set(run.entries.map((e) => e.step))];
+    eq(order, ['read', 'slot', 'upload', 'confirm', 'submit', 'verify', 'run']);
+    ok(run.entries.every((e) => typeof e.t === 'number' && e.t >= run.startedAt), 'timestamps');
+    ok(lines.some((l) => /Submit #\w+ \d\d:\d\d:\d\d\.\d{3} \+\d+\.\d{3}s slot start: Ask Canvas for an upload slot for P\.java/.test(l)), lines.slice(0, 3).join(' | '));
+    const all = JSON.stringify(Gesso.steps.runs()) + lines.join('\n');
+    ok(!/eyJ[A-Za-z0-9_-]{8,}\./.test(all) && !/sig\d{4}/.test(all), 'no upload token or signature anywhere');
+    ok(/token=\[redacted\]/.test(all), 'the token is shown as [redacted]');
   });
 
   // ---- themes ----------------------------------------------------------------

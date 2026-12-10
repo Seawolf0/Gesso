@@ -41,16 +41,18 @@
 
   /**
    * Open a modal dialog.
-   * @param {{ title: string, body: any, onClose?: () => void, class?: string }} o
+   * @param {{ title: string, body: any, onClose?: () => void, class?: string, describedBy?: string, initialFocus?: HTMLElement|null }} o
+   *   `describedBy`: id of an element in `body` that screen readers read with the title.
+   *   `initialFocus`: what gets focus on open (default: the browser's choice, the first control).
    * @returns {{ close: () => void, el: HTMLDialogElement }}
    */
-  function dialog({ title, body, onClose, class: cls }) {
+  function dialog({ title, body, onClose, class: cls, describedBy, initialFocus }) {
     if (!root) throw new Error('overlays not attached');
     const shadow = /** @type {any} */ (root.getRootNode());
     const opener = /** @type {HTMLElement|null} */ (shadow.activeElement);
     const openerKey = opener?.getAttribute('data-fkey');
     const titleId = `dlg-${Math.random().toString(36).slice(2)}`;
-    const el = /** @type {HTMLDialogElement} */ (h('dialog', { class: ['dialog', cls], 'aria-labelledby': titleId },
+    const el = /** @type {HTMLDialogElement} */ (h('dialog', { class: ['dialog', cls], 'aria-labelledby': titleId, 'aria-describedby': describedBy },
       h('header', { class: 'dialog__head' },
         h('h2', { class: 'dialog__title', id: titleId }, title),
         h('button', { class: 'btn btn--ghost btn--icon', type: 'button', 'aria-label': 'Close', onClick: () => el.close() }, icon('x', { size: 16 }))),
@@ -71,6 +73,7 @@
     });
     root.append(el);
     el.showModal();
+    initialFocus?.focus({ preventScroll: true });
     return { close: () => el.close(), el };
   }
 

@@ -5,7 +5,10 @@
  *  - "Where does this date come from?": search work items and see which
  *    Canvas field each date came from (assignment due_at vs planner fields)
  *  - every item whose date was set aside as a past-term leftover
- *  - file upload test: personal Files only, read back, deleted
+ *  - file upload test: personal Files only, read back, deleted;
+ *    it can simulate each upload stall (nothing sent)
+ *  - submission log: every step of recent submissions and upload
+ *    tests, with timestamps, redacted (data/steps.js); copy or clear it
  *  - planner write test: writes a throwaway note + override to
  *    Canvas, reads each back, deletes them; optionally snoozes and unsnoozes
  *    one item the user picks
@@ -77,13 +80,13 @@
     );
   }
 
-  /** File upload prototype state (Gesso.upload.selfTest). */
-  let uploadTest = /** @type {{ running: boolean, steps: any[], ok: boolean|null, file: File|null }} */ ({ running: false, steps: [], ok: null, file: null });
+  /** File upload test state (Gesso.upload.selfTest). */
+  let uploadTest = /** @type {{ running: boolean, steps: any[], ok: boolean|null, file: File|null, simulate: string }} */ ({ running: false, steps: [], ok: null, file: null, simulate: '' });
 
   async function runUploadTest(/** @type {() => void} */ rerender) {
     uploadTest = { ...uploadTest, running: true, steps: [], ok: null };
     rerender();
-    const result = await Gesso.upload.selfTest((steps) => { uploadTest = { ...uploadTest, steps }; rerender(); }, { file: uploadTest.file });
+    const result = await Gesso.upload.selfTest((steps) => { uploadTest = { ...uploadTest, steps }; rerender(); }, { file: uploadTest.file, simulate: uploadTest.simulate });
     uploadTest = { ...uploadTest, running: false, ok: result.ok, steps: result.steps };
     Gesso.log.info(`File upload test ${result.ok ? 'passed' : 'FAILED'}`, Gesso.redact.redact(result.steps));
     rerender();
@@ -118,11 +121,75 @@
           h('label', { class: 'field__label', for: 'up-file' }, 'File (optional)'),
           input,
           h('span', { class: 'field__hint' }, uploadTest.file ? `Will upload "${uploadTest.file.name}" (${ui.fileSize(uploadTest.file.size)}).` : 'Default: a small generated text file.')),
+        ui.selectField({
+          label: 'Simulate a stall (optional)', value: uploadTest.simulate, fkey: 'up-simulate',
+          options: Gesso.upload.SIMULATIONS,
+          onChange: (v) => { uploadTest = { ...uploadTest, simulate: v }; rerender(); },
+        }),
         h('button', { class: 'btn btn--primary', type: 'button', disabled: uploadTest.running, 'data-fkey': 'up-run', onClick: () => runUploadTest(rerender) },
           uploadTest.running ? 'Running…' : 'Run upload test')),
+      uploadTest.simulate && h('p', { class: 'field__hint', style: { marginTop: '8px' } },
+        'Simulations use short time limits (8–10 seconds), so the step’s timeout shows quickly. Expected result: the upload step fails with a message naming the step, and nothing is left in your Files.'),
       uploadTest.steps.length > 0 && stepList(uploadTest.steps),
       uploadTest.ok != null && h('p', { class: uploadTest.ok ? 'selftest__ok' : 'selftest__bad', style: { marginTop: '12px', fontWeight: '600' } },
-        uploadTest.ok ? 'Passed: the upload worked from this page and Canvas has the file you sent.' : 'Failed: see the red step. Please send a screenshot of this panel (expand "Canvas response").'));
+        uploadTest.ok ? 'Passed: the upload worked from this page and Canvas has the file you sent.'
+          : uploadTest.simulate ? 'Ended with the expected error (simulated). The step log below shows when each step started and how it ended.'
+            : 'Failed: see the red step. Please send a screenshot of this panel (expand "Canvas response") and of the Submission log.'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Submission log (data/steps.js)
+  // ---------------------------------------------------------------------------
+
+  let logWired = false;
+  let logTimer = 0;
+  /** `?section=submit-log` already scrolled to (once per navigation). */
+  let logRevealed = false;
+  window.addEventListener('hashchange', () => { logRevealed = false; });
+
+  const OUTCOME = /** @type {Record<string, [string, string|null]>} */ ({ ok: ['Succeeded', 'ok'], failed: ['Failed', 'danger'], cancelled: ['Cancelled', null], unconfirmed: ['Not confirmed', 'warn'] });
+  const STATUS_MARK = /** @type {Record<string, string>} */ ({ start: '▸', ok: '✓', fail: '✕', info: '·', cancel: '⊘' });
+
+  async function copyLog() {
+    const text = JSON.stringify(Gesso.steps.runs(), null, 2); // already redacted when logged
+    try { await navigator.clipboard.writeText(text); Gesso.overlays.toast('Submission log copied (secrets redacted).', { tone: 'ok' }); }
+    catch { Gesso.overlays.toast('Couldn’t copy. Select the log text instead.', { tone: 'danger' }); }
+  }
+
+  function submitLogPanel(/** @type {() => void} */ rerender) {
+    if (!logWired) {
+      logWired = true;
+      Gesso.steps.onChange(() => {
+        if (Gesso.router.parse().name !== 'debug' || logTimer) return;
+        logTimer = setTimeout(() => { logTimer = 0; rerender(); }, 150);
+      });
+      Gesso.steps.load();
+    }
+    const runs = Gesso.steps.runs();
+    return ui.panel({
+      title: 'Submission log', icon: 'upload', id: 'debug-submit-log', count: runs.length || null,
+      subtitle: 'Every step of recent submissions and upload tests, with timestamps. Tokens and verifiers are redacted.',
+      actions: runs.length > 0 && h('div', { class: 'ced-actions' },
+        h('button', { class: 'btn btn--sm', type: 'button', 'data-fkey': 'log-copy', onClick: copyLog }, 'Copy'),
+        h('button', { class: 'btn btn--sm', type: 'button', 'data-fkey': 'log-clear', onClick: () => Gesso.steps.clear() }, 'Clear')),
+    },
+      runs.length
+        ? runs.map((r, i) => {
+          const [label, tone] = r.endedAt ? (OUTCOME[r.outcome || ''] || [r.outcome || '', null]) : ['Running', 'info'];
+          const t0 = r.startedAt;
+          return h('details', { class: 'debug-run', open: i === 0 },
+            h('summary', null,
+              h('span', { class: 'debug-run__title' }, r.title),
+              ui.pill(label, tone),
+              h('span', { class: 'faint tabular' }, `${new Date(t0).toLocaleString()}${r.endedAt ? ` · ${((r.endedAt - t0) / 1000).toFixed(1)} s` : ''}`)),
+            h('ol', { class: 'debug-log' }, r.entries.map((e) => h('li', { class: `debug-log__row debug-log__row--${e.status}` },
+              h('span', { class: 'debug-log__time tabular' }, `${Gesso.steps.clock(e.t)}  +${((e.t - t0) / 1000).toFixed(3)}s`),
+              h('span', { class: 'debug-log__mark', 'aria-hidden': 'true' }, STATUS_MARK[e.status] || '·'),
+              h('span', { class: 'debug-log__step' }, e.step, h('span', { class: 'sr-only' }, ` ${e.status}`)),
+              h('span', { class: 'debug-log__detail' }, e.detail,
+                e.raw !== undefined && h('details', null, h('summary', { class: 'faint' }, 'Data'), h('pre', { class: 'debug-pre' }, show(e.raw))))))));
+        })
+        : h('p', { class: 'faint' }, 'No submissions or upload tests yet. Each step of the next one shows up here (and in the console, prefixed [Gesso] Submit).'));
   }
 
   /** Fetch the raw planner items (same window as the sync) to inspect their exact shape. */
@@ -144,11 +211,21 @@
   /** What health.js noticed and did (kept across reloads, last 20). */
   function recoveryPanel(/** @type {() => void} */ rerender) {
     const list = Gesso.health?.events() || [];
+    const unsaved = Gesso.health?.unsavedWork?.() || '';
     return ui.panel({
       title: 'Recovery log', icon: 'refresh', count: list.length || null,
       subtitle: 'When the page was replaced, the app disappeared, the extension restarted… and what Gesso did about it',
-      actions: list.length > 0 && h('button', { class: 'btn btn--sm', type: 'button', 'data-fkey': 'health-clear', onClick: () => { Gesso.health.clearEvents(); rerender(); } }, 'Clear'),
+      actions: h('div', { class: 'ced-actions' },
+        h('button', {
+          class: 'btn btn--sm', type: 'button', 'data-fkey': 'health-simulate',
+          title: unsaved ? `There’s ${unsaved}: expect a banner, not a reload.` : 'Nothing unsaved: this reloads the page.',
+          onClick: () => { Gesso.health.recover('simulated display failure (#/debug)', { kind: 'render', title: 'Simulated display failure', body: 'This was a test from #/debug.' }); rerender(); },
+        }, 'Simulate a display failure'),
+        list.length > 0 && h('button', { class: 'btn btn--sm', type: 'button', 'data-fkey': 'health-clear', onClick: () => { Gesso.health.clearEvents(); rerender(); } }, 'Clear')),
     },
+      h('p', { class: 'faint set-note' }, unsaved
+        ? `“Simulate a display failure” runs the same path as a real one. There’s ${unsaved}, so it should show a banner instead of reloading.`
+        : '“Simulate a display failure” runs the same path as a real one: with nothing unsaved it reloads the page once (a second time within 2 minutes shows the card). With unsaved Submit input it shows a banner instead.'),
       list.length
         ? h('ol', { class: 'selftest' }, [...list].reverse().map((e) => h('li', null,
           h('span', { class: 'selftest__warn' }, Gesso.icons.icon('alert', { size: 16 })),
@@ -218,6 +295,15 @@
       (q && JSON.stringify(r.plannable || {}).toLowerCase().includes(q)) || r.plannable_type === 'assessment_request');
 
     const timing = Gesso.diagnostics?.loadTiming;
+    if (!logRevealed && Gesso.router.parse().query.get('section') === 'submit-log') {
+      logRevealed = true;
+      setTimeout(() => {
+        const root = /** @type {any} */ (Gesso.overlays.root()?.getRootNode());
+        const el = root?.querySelector?.('#debug-submit-log');
+        el?.scrollIntoView({ block: 'start' });
+        el?.querySelector('summary')?.focus({ preventScroll: true });
+      }, 0);
+    }
     return h('div', { class: 'stack fade-in' },
       ui.panel({ title: 'Load timing', icon: 'clock', subtitle: 'This page load (ms)' },
         timing ? h('pre', { class: 'debug-pre' }, JSON.stringify(timing, null, 2)) : h('p', { class: 'faint' }, 'Open the dashboard with a full reload to record timing.'),
@@ -237,6 +323,7 @@
           : h('p', { class: 'faint' }, `No matching records among ${raw.items.length} planner items.`))),
       writeTestPanel(items, courseById, actions.rerender),
       uploadTestPanel(actions.rerender),
+      submitLogPanel(actions.rerender),
       ui.panel({ title: 'Dates set aside as past-term leftovers', icon: 'calendar', count: stale.length,
         subtitle: 'Due dates from before the course started; shown as "No current due date"' },
         stale.length ? table(stale) : h('p', { class: 'faint' }, 'None.')),

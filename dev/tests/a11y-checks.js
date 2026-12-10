@@ -136,7 +136,7 @@
   const theme = host.getAttribute('data-theme');
   contrast(`tokens (${theme})`);
 
-  const routes = ['/', '/assignments', '/courses', '/calendar/week/2026-11-15', '/calendar/month/2026-11', '/calendar/agenda/2026-11-18', '/grades', '/settings', '/debug',
+  const routes = ['/', '/assignments', '/courses', '/calendar/week/2026-11-15', '/calendar/month/2026-11', '/calendar/agenda/2026-11-18', '/grades', '/settings', '/settings/themes', '/debug',
     '/courses/101', '/courses/101/assignments', '/courses/101/modules', '/courses/101/files', '/courses/101/announcements', '/courses/101/grades',
     '/courses/101/assignments/1', '/courses/105/discussions/901', '/courses/103/peer-reviews/24?reviewee=4724', '/courses/106',
     '/courses/101/recordings', '/courses/104/recordings'];
@@ -160,12 +160,62 @@
   // The custom theme editor (Settings → Appearance), then back to the theme under test.
   const before = Gesso.store.get().settings;
   await Gesso.settings.update({ themeId: 'custom', customTheme: { ...Gesso.themes.emptyCustom(Gesso.themes.activeId(before)), accent: '#2a9d8f' } });
-  location.hash = '/settings';
+  location.hash = '/settings/themes';
   await sleep(300);
   await wait(() => shadow.querySelector('#set-custom'), 3000);
-  audit('/settings (custom theme editor)');
+  audit('/settings/themes (custom theme editor)');
   await Gesso.settings.update({ themeId: before.themeId, customTheme: before.customTheme });
   await sleep(150);
+  // The inline Submit section: each type, an invalid URL, bad files, the confirmation
+  // modal, a stalled upload (running, then its error), and success.
+  {
+    const $ = (sel) => shadow.querySelector(sel);
+    const typeIn = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    const addFiles = (files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f)); const p = $('#subx-file'); p.files = dt.files; p.dispatchEvent(new Event('change')); };
+    const T = Gesso.steps.TIMING;
+    /** A state the audit can't reach is a finding, not a silent pass. */
+    const need = async (what, fn, ms) => { if (!(await wait(fn, ms))) add(what, 'setup', null, 'state not reached'); };
+    const saved = { ...T };
+    await Gesso.settings.update({ submitFiles: true, submitText: true, submitUrl: true });
+    location.hash = '/courses/103/assignments/21';
+    await need('submit section', () => $('#submit-section'), 4000);
+    audit('submit section: text');
+    $('#submit-section input[value="online_url"]').click();
+    typeIn($('#subx-url'), 'not a url');
+    $('#subx-url').dispatchEvent(new Event('blur'));
+    await sleep(100);
+    audit('submit section: invalid URL');
+    $('#submit-section input[value="online_text_entry"]').click();
+    typeIn($('#subx-text'), 'Line one.\nLine two.');
+    $('[data-fkey="subx-submit"]').click();
+    await need('submit section', () => $('dialog.dialog--confirm[open]'), 2000);
+    audit('dialog: submit confirmation');
+    shadow.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    await sleep(80);
+    location.hash = '/courses/101/assignments/1';
+    await sleep(250);
+    await need('submit section', () => $('#subx-file') && !$('#subx-file').closest('.subx-field').hidden, 4000); // this assignment's section, not the last one's
+    addFiles([new File(['x'], 'notes.txt'), new File(['class A {}'], 'A.java')]);
+    await sleep(100);
+    audit('submit section: files, one not allowed');
+    $('button[aria-label="Remove notes.txt"]').click();
+    Object.assign(T, { stallMs: 400, minBytesPerSec: 1e9, retryDelayMs: 20, verifyGapMs: 20 });
+    window.__mockUploadNoProgress = 2;
+    $('[data-fkey="subx-submit"]').click();
+    await need('submit section', () => $('dialog.dialog--confirm[open]'), 2000);
+    await sleep(400);
+    $('[data-fkey="subx-confirm-go"]').click();
+    await need('submit section', () => $('.subx-run [role="progressbar"]') || $('.subx-run'), 3000);
+    audit('submit section: uploading');
+    await need('submit section', () => $('.subx-result--error'), 15000);
+    audit('submit section: stalled upload error');
+    window.__mockUploadNoProgress = undefined;
+    $('[data-fkey="subx-retry"]').click();
+    await need('submit section', () => $('.subx-result--ok'), 15000);
+    audit('submit section: submitted');
+    Object.assign(T, saved);
+    await Gesso.settings.update({ submitFiles: false, submitText: false, submitUrl: false });
+  }
   // Dialogs
   location.hash = '/';
   await sleep(200);

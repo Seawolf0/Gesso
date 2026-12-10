@@ -23,7 +23,7 @@ analytics, no remote code and no dependencies.
 | **Light theme** | **Toolbar popup** |
 | ![Dashboard, light theme](docs/screenshots/dashboard-light.png) | ![Toolbar popup](docs/screenshots/popup.png) |
 | **Themes: everyday, seasons and holidays, plus your own** | **The Paper theme, with its course palette** |
-| ![Settings, Appearance: the theme gallery](docs/screenshots/themes.png) | ![Dashboard in the Paper theme, light](docs/screenshots/dashboard-paper.png) |
+| ![Settings → Themes: the theme gallery](docs/screenshots/themes.png) | ![Dashboard in the Paper theme, light](docs/screenshots/dashboard-paper.png) |
 
 Screenshots use the built-in preview's made-up data.
 
@@ -99,11 +99,18 @@ Screenshots use the built-in preview's made-up data.
   - WCAG AA contrast in every built-in theme, dark and light
   - respects "Reduce motion"
   - checked automatically on every view (see [Development](#development))
-- **Submit from Gesso** (off by default): submit file uploads to an
-  assignment without leaving Gesso. Gesso only says "Submitted" after
-  re-reading Canvas and finding the new attempt with exactly your files.
-  Text and website-URL submission is experimental (see
-  [Known limitations](#known-limitations)).
+- **Submit from Gesso** (off by default): file uploads, text entry and
+  website URLs, each with its own switch in Settings → Submitting. The
+  assignment page gets a **Submit** section like Canvas's own: pick the
+  type, drop or choose files (types and free space checked first), confirm
+  in a short summary, and follow the progress on the page.
+  - Every step has a time limit, so an upload never hangs: a stall ends in
+    an error naming the step, with **Retry failed files** and **Submit in
+    Canvas instead**.
+  - Gesso only says "Submitted. Canvas recorded it." after re-reading
+    Canvas and finding the new attempt with exactly what you sent. It
+    re-reads before reporting an error too, so it never says a submission
+    failed when Canvas has it.
 
 ## Requirements
 
@@ -197,17 +204,17 @@ ship automatically, but content scripts must also be listed in
   day, and Canvas's planner shows it as a reminder.
 - **To-dos:** **Add to-do** on the dashboard or the calendar. They're Canvas
   planner notes, so they sync with Canvas and its apps.
-- **Settings** (sidebar, or `g s`):
-  - Appearance: theme, change with the seasons, mode, accent, course
-    colors, decorations, density, and the custom theme editor (see
-    [Themes](#themes))
+- **Settings** (sidebar, or `g s`), in two pages. **Themes**: the theme
+  gallery, change with the seasons, accent, course colors, decorations,
+  theme files and the custom theme editor (see [Themes](#themes)).
+  **General**, with an "On this page" index:
+  - Appearance: the theme showing, mode, density
   - Dashboard: default view, the "due soon" window
   - Grades: the GPA scale
   - Courses: courses hidden from Gesso
   - Canvas pages: the floating button, dark mode per page type
   - Recordings: open recordings inside Gesso, or in a new tab (a card)
-  - Submitting: "Submit from Gesso" (file uploads)
-  - Experimental: text and website-URL submission
+  - Submitting: "Submit from Gesso": file uploads, text entry, website URLs
   - Data: clear the cache, reset settings
   - About
 - **Keyboard:**
@@ -220,7 +227,7 @@ ship automatically, but content scripts must also be listed in
 
 ### Themes
 
-**Settings → Appearance** shows a live preview of each theme, in three
+**Settings → Themes** shows a live preview of each theme, in three
 groups: Everyday, Seasons and Holidays. Click one to switch, and use **Mode**
 (or the sun and moon in the top bar) for its dark or light version.
 
@@ -312,22 +319,17 @@ settings Canvas's own pages and apps change:
 - course nicknames, colors, and dashboard order
 - marking announcements and discussions read
 - planner overrides (mark done) and planner notes (to-dos, snoozes)
-- **only if you turn on "Submit from Gesso" (files) or the experimental
-  text/URL option, and press Submit:** the submission, with files uploaded
-  through Canvas's normal upload into your submission files
+- **only if you turn on "Submit from Gesso" and confirm a submission:**
+  the submission, with files uploaded through Canvas's normal upload into
+  your submission files
 
 It never changes grades.
 
 ## Known limitations
 
-- **Text and website-URL submission from Gesso is experimental** and off by
-  default (Settings → Experimental).
-  - It hasn't been verified with a real submission yet. Submit those in
-    Canvas for anything that matters. (File uploads, Settings → Submitting,
-    are verified.)
-  - Gesso only reports "Submitted" after re-reading Canvas and finding the
-    new attempt with the right text or link.
-- Media, annotations, quizzes and external tools always open Canvas.
+- **Submitting from Gesso** covers file uploads, text entry and website
+  URLs. Text is plain text (rich formatting stays a Canvas job). Media,
+  annotations, quizzes and external tools always open Canvas.
 - **Built and tested against one school's Canvas.** Other Canvas instances
   may use features or settings it hasn't met.
 - **macOS Safari only.** There's no iOS/iPadOS or other-browser build.

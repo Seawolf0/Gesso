@@ -24,24 +24,10 @@
       return;
     }
     Gesso.app.start(mounted, { bootAt }).catch((/** @type {any} */ err) => Gesso.app.renderFatal(mounted.shadow, err));
-    // Never blank: if this copy mounted but hasn't painted in 10 s (e.g. a
-    // copy injected by an extension rebuild that stalls), reload once, then show
-    // the startup error screen (Reload / Open Classic Canvas).
-    setTimeout(() => {
-      const sh = mounted.shadow;
-      if (sh.querySelector('.app') || sh.querySelector('.fatal')) return;
-      const KEY = 'gesso.startupReloadAt';
-      let last = 0;
-      try { last = Number(sessionStorage.getItem(KEY) || 0); } catch { /* ignore */ }
-      if (Date.now() - last > 2 * 60_000) {
-        try { sessionStorage.setItem(KEY, String(Date.now())); } catch { /* ignore */ }
-        Gesso.health?.record?.('nothing painted 10 s after Gesso mounted', 'reloading the page (once)');
-        location.reload();
-      } else {
-        Gesso.health?.record?.('nothing painted 10 s after Gesso mounted, again', 'startup error screen');
-        Gesso.app.renderFatal(sh, new Error('Gesso didn’t finish starting (twice in a row).'));
-      }
-    }, 10_000);
+    // Never blank: if this copy hasn't painted 10 s after mounting, reload once,
+    // then the startup error screen. Not in a hidden tab, not when another copy is
+    // showing Gesso, never over unsaved work (health.js).
+    Gesso.health.startupWatchdog(mounted, { onFatal: (err) => Gesso.app.renderFatal(mounted.shadow, err) });
     return;
   }
 

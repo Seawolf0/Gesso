@@ -110,7 +110,8 @@
       { id: 'view:calendar', kind: 'view', title: 'Open calendar', href: '#/calendar', icon: 'calendar', sub: 'g c', keywords: 'calendar week month agenda schedule' },
       { id: 'view:grades', kind: 'view', title: 'Grades', href: '#/grades', icon: 'chart', sub: 'g g', keywords: 'gpa analytics scores' },
       { id: 'view:courses', kind: 'view', title: 'All courses', href: '#/courses', icon: 'book', sub: 'g o' },
-      { id: 'view:settings', kind: 'view', title: 'Settings', href: '#/settings', icon: 'settings', sub: 'g s', keywords: 'preferences options accent density' },
+      { id: 'view:settings', kind: 'view', title: 'Settings', href: '#/settings', icon: 'settings', sub: 'g s', keywords: 'preferences options density submitting recordings' },
+      { id: 'view:themes', kind: 'view', title: 'Themes', href: '#/settings/themes', icon: 'sparkles', sub: 'Settings', keywords: 'appearance theme accent colors seasonal holiday custom import export' },
       { id: 'view:overdue', kind: 'view', title: 'Overdue & missing work', href: '#/assignments?range=overdue', icon: 'alert', keywords: 'late missing' },
     ];
     /** @type {Entry[]} */

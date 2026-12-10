@@ -26,7 +26,8 @@ fi
 
 echo "› Unit tests"
 cd "$ROOT"
-"$BIN" "dev/preview/index.html?test=1" --wait "window.__testResults" --eval "JSON.stringify(window.__testResults)" | grep -E 'FAIL|passed|\[eval\]|uncaught|unhandled' || true
+# The stall tests wait out (shortened) time limits; offscreen WebKit stretches timers, hence --timeout.
+"$BIN" "dev/preview/index.html?test=1" --timeout 240 --wait "window.__testResults" --eval "JSON.stringify(window.__testResults)" | grep -E 'FAIL|passed|\[eval\]|uncaught|unhandled' || true
 # Interaction checks on the running app: palette, shortcuts, settings, popup summary.
 echo "› UI checks"
 # Served on localhost, not file://: the cross-tab settings ping (BroadcastChannel)

@@ -15,6 +15,15 @@
 var Gesso = /** @type {any} */ (globalThis).Gesso || {};
 /** @type {any} */ (globalThis).Gesso = Gesso;
 
+/**
+ * Checks that say what a page reload would lose (e.g. unsaved input in a
+ * Submit section), as text, or ''. health.js asks them before any automatic
+ * reload. Shared on purpose: a newer copy of the content script in this same
+ * script context reuses this namespace, so it sees the older copy's checks too.
+ * @type {Set<() => string>}
+ */
+Gesso.unsavedWork = Gesso.unsavedWork || new Set();
+
 /** When Safari started running our first content-script file (load-timing split). */
 Gesso.bootStart = Gesso.bootStart ?? performance.now();
 

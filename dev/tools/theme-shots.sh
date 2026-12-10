@@ -26,7 +26,7 @@ calendar|/calendar|true
 course|/courses/101|true
 grades|/grades|true
 detail|/courses/101/assignments/1|true
-settings|/settings|true
+settings|/settings/themes|true
 dialog|/courses|(window.__d ||= (Gesso.courseSettings.open(Gesso.store.get().data.courses[0]), 1)) && !!SR.querySelector("dialog[open]")
 palette|/|(window.__p ||= (Gesso.palette.show(), 1)) && !!SR.querySelector("dialog[open]")'
 

@@ -501,6 +501,14 @@
     .set-index__link { font-size: var(--fs-sm); font-weight: 550; color: var(--text-2); padding: 3px 8px; border-radius: var(--r-full); }
     .set-index__link:hover { color: var(--text); background: var(--surface-2); }
     .settings-page > section { scroll-margin-top: calc(var(--topbar-h) + var(--sp-4)); }
+    .set-tabs .tabs { margin: 0; }
+    .set-index__link--out { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--accent-text); }
+    .look { align-items: center; }
+    .look__preview { flex: none; width: 128px; }
+    .look__preview .tp { font-size: 5.8px; }
+    .look .set-line__text { flex: 1; max-width: none; }
+    .look__strip { margin-top: 4px; }
+    @media (max-width: 640px) { .look__preview { width: 160px; } }
     .set-group:disabled { opacity: .5; }
     .set-legend { padding: 0; margin-bottom: var(--sp-2); font-size: var(--fs-xs); font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); }
     .set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px var(--sp-4); }

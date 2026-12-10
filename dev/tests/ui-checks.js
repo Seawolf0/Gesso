@@ -126,12 +126,13 @@
     ok(!$('dialog.palette'), 'no palette stacked on the help dialog');
   });
 
-  await check('settings: accent, density, default view, due-soon window write settings', async () => {
-    await go('/settings');
-    await waitFor(() => $('[data-fkey="set-accent:#e0876a"]'), 2000, 'settings page');
+  await check('settings: accent (Themes), density, default view, due-soon window (General) write settings', async () => {
+    await go('/settings/themes');
+    await waitFor(() => $('[data-fkey="set-accent:#e0876a"]'), 2000, 'Themes page');
     $('[data-fkey="set-accent:#e0876a"]').click();
     await waitFor(() => host.style.getPropertyValue('--accent') === '#e0876a', 1000, 'accent applied');
-    const compact = $('[data-fkey="set-density:compact"]');
+    await go('/settings');
+    const compact = await waitFor(() => $('[data-fkey="set-density:compact"]'), 2000, 'General page');
     compact.click();
     await waitFor(() => host.getAttribute('data-density') === 'compact', 1000, 'density');
     const sel = $('[data-fkey="set-default-view"]');
@@ -163,7 +164,7 @@
   };
 
   await check('theme switch (no storage events): a card click applies the theme and selects the card at once', () => withoutStorageEvents(async () => {
-    await go('/settings');
+    await go('/settings/themes');
     await waitFor(() => $('[data-fkey="theme:linen"]'), 2000, 'gallery');
     clickCard('linen');
     await waitFor(() => applied('linen', 'dark'), 1000, 'Linen colors applied without a reload');
@@ -174,7 +175,7 @@
   }));
 
   await check('theme switch (no storage events): with "Change with the seasons" on, a card click turns it off and applies', () => withoutStorageEvents(async () => {
-    await go('/settings');
+    await go('/settings/themes');
     await waitFor(() => $('[data-fkey="set-seasonal"]'), 2000, 'switch');
     $('[data-fkey="set-seasonal"]').click();
     const today = T.scheduledFor(new Date());
@@ -185,7 +186,7 @@
   }));
 
   await check('theme switch (no storage events): mode, accent and the custom editor apply at once', () => withoutStorageEvents(async () => {
-    await go('/settings');
+    await go('/settings/themes');
     await waitFor(() => $('[data-fkey="theme:harbor"]'), 2000, 'gallery');
     clickCard('harbor');
     await waitFor(() => applied('harbor', 'dark'), 1000, 'Harbor');
@@ -202,7 +203,7 @@
 
   await check('theme switch: another tab’s change applies here (storage event, or the cross-tab ping alone)', async () => {
     ok(location.protocol.startsWith('http'), 'run over http (test.sh serves it): BroadcastChannel needs a real origin');
-    await go('/settings');
+    await go('/settings/themes');
     await waitFor(() => $('[data-fkey="theme:dusk"]'), 2000, 'gallery');
     // 1. Another tab writes; this tab hears it through storage.onChanged.
     const cur = (await browser.storage.local.get('settings')).settings || {};
@@ -221,7 +222,7 @@
   });
 
   await check('settings: theme gallery switches themes; the custom editor previews live and saves on change', async () => {
-    await go('/settings');
+    await go('/settings/themes');
     const card = await waitFor(() => $('[data-fkey="theme:harbor"]'), 2000, 'gallery');
     ok(shadow.querySelectorAll('.tgallery [role="radiogroup"][aria-labelledby]').length === 3, 'a labelled radio group per section');
     card.click();
@@ -260,7 +261,7 @@
   });
 
   await check('settings: change with the seasons, decorations, and an explicit pick turning it off', async () => {
-    await go('/settings');
+    await go('/settings/themes');
     await Gesso.settings.update({ themeId: 'harbor' });
     const sw = await waitFor(() => $('[data-fkey="set-seasonal"]'), 2000, 'seasonal switch');
     sw.click();
@@ -283,6 +284,7 @@
   });
 
   await check('settings: launcher toggle and GPA scale dialog', async () => {
+    await go('/settings');
     const cb = await waitFor(() => $('[data-fkey="set-launcher"]'));
     cb.click();
     await waitFor(() => Gesso.store.get().settings.showLauncher === false, 1000, 'launcher off');
@@ -300,86 +302,246 @@
     ok(s.items.every((i) => /^https:\/\/umd\.instructure\.com\//.test(i.url)), 'absolute URLs');
   });
 
-  await check('submit here is off by default; files and text/URL have separate switches', async () => {
-    await Gesso.settings.update({ experimentalSubmit: false, submitFiles: false });
+  // ---- Submitting from Gesso: inline section + confirmation ----
+  const SUBX = () => $('#submit-section');
+  const typeIn = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+  const addFiles = (files) => { const picker = $('#subx-file'); const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f)); picker.files = dt.files; picker.dispatchEvent(new Event('change')); };
+  const openConfirm = async () => { $('[data-fkey="subx-submit"]').click(); return waitFor(() => $('dialog.dialog--confirm[open]'), 1500, 'confirmation'); };
+  /** Click the confirmation's Submit as a person would: after the brief guard against carried-over double clicks. */
+  const confirmGo = async (dlg) => { await sleep(400); dlg.querySelector('[data-fkey="subx-confirm-go"]').click(); };
+  const allOn = () => Gesso.settings.update({ submitFiles: true, submitText: true, submitUrl: true });
+  const allOff = () => Gesso.settings.update({ submitFiles: false, submitText: false, submitUrl: false });
+
+  await check('submitting: off by default, three switches in Submitting, no experimental wording anywhere', async () => {
+    await allOff();
     await go('/courses/103/assignments/21');
-    const prim = await waitFor(() => { const b = $('[data-fkey="detail-primary"]'); return b && $('.adetail__actions') && b; }, 4000, 'primary action');
-    await sleep(300); // full details loaded
-    ok($('[data-fkey="detail-primary"]').tagName === 'A' && /Submit in Canvas/.test($('[data-fkey="detail-primary"]').textContent), `got ${prim.outerHTML.slice(0, 80)}`);
-    await go('/settings');
-    const files = await waitFor(() => $('#set-submit [data-fkey="set-submit-files"]'), 2000, '"Submit from Gesso" in Submitting');
-    const exp = $('#set-experimental [data-fkey="set-exp-submit"]');
-    ok(!files.checked && !exp.checked, 'both off by default');
-    ok(!/experimental|not yet verified/i.test($('#set-submit').textContent), 'files setting carries no experimental wording');
-    ok(/not been verified|isn’t verified|verified with a real submission yet/i.test($('#set-experimental').textContent) && !/file/i.test($('#set-experimental').textContent), 'experimental: text and URL only');
-    // Files on, text/URL off: a text-only assignment still goes to Canvas.
-    files.click();
-    await waitFor(() => Gesso.store.get().settings.submitFiles === true, 1000, 'files enabled');
-    await go('/courses/103/assignments/21');
-    await waitFor(() => $('[data-fkey="detail-primary"]'), 4000, 'primary');
+    await waitFor(() => $('[data-fkey="detail-primary"]') && $('.adetail__grid'), 4000, 'detail');
     await sleep(300);
-    ok($('[data-fkey="detail-primary"]').tagName === 'A', 'text/URL assignment: Submit in Canvas while only files are on');
-    await Gesso.settings.update({ submitFiles: false, experimentalSubmit: true });
+    ok(!SUBX(), 'no Submit section while everything is off');
+    ok($('[data-fkey="detail-primary"]').tagName === 'A' && /Submit in Canvas/.test($('[data-fkey="detail-primary"]').textContent), 'header links to Canvas');
+    await go('/settings');
+    const panel = await waitFor(() => $('#set-submit'), 2000, 'Submitting');
+    const boxes = ['set-submit-files', 'set-submit-text', 'set-submit-url'].map((k) => panel.querySelector(`[data-fkey="${k}"]`));
+    ok(boxes.every((b) => b && !b.checked), 'three switches, all off');
+    eq(panel.querySelector('legend').textContent, 'Submit from Gesso');
+    ok(/File uploads/.test(panel.textContent) && /Text entry/.test(panel.textContent) && /Website URLs/.test(panel.textContent), 'labels');
+    ok(!$('#set-experimental') && !/experimental|not yet verified|unverified/i.test($('main').textContent), 'no Experimental section or wording');
+    // Only text on: the text/URL assignment offers Text only.
+    boxes[1].click();
+    await waitFor(() => Gesso.store.get().settings.submitText === true, 1000, 'text on');
+    await go('/courses/103/assignments/21');
+    const sec = await waitFor(() => SUBX(), 4000, 'Submit section');
+    ok($('.subx-seg').hidden && !$('#subx-text').closest('.subx-field').hidden && $('#subx-url').closest('.subx-field').hidden, 'one type: no segmented control, the text area');
+    ok(!/experimental/i.test(sec.textContent), 'no experimental label');
+    await allOff();
   });
 
-  await check('submit here: text submission is confirmed before "Submitted"', async () => {
+  await check('submitting: inline section — types, inputs survive switching, Submit disabled until valid, URL validation', async () => {
+    await allOn();
+    await go('/courses/103/assignments/21');
+    const sec = await waitFor(() => SUBX(), 4000, 'Submit section');
+    ok($('.adetail__grid > .stack').contains(sec), 'in the main column, under the instructions');
+    eq([...sec.querySelectorAll('.subx-seg .seg__opt')].map((x) => x.textContent), ['Text', 'Website URL'], 'only the allowed types');
+    ok(/Attempt 1 of 2/.test($('.subx-facts').textContent), `attempt count: ${$('.subx-facts').textContent}`);
+    const btn = $('[data-fkey="subx-submit"]');
+    ok(btn.disabled && /Write something/.test($('#subx-why').textContent), 'disabled with the reason');
+    typeIn($('#subx-text'), 'Draft text');
+    ok(!btn.disabled && /Submit attempt 1/.test(btn.textContent), 'enabled once valid');
+    sec.querySelector('input[value="online_url"]').click();
+    await waitFor(() => !$('#subx-url').closest('.subx-field').hidden, 1000, 'URL field');
+    ok($('[data-fkey="subx-submit"]').disabled, 'URL empty: disabled');
+    typeIn($('#subx-url'), 'not a url');
+    $('#subx-url').dispatchEvent(new Event('blur'));
+    await waitFor(() => /full web address/.test($('#subx-why').textContent) && $('#subx-url').hasAttribute('aria-invalid') && /isn’t a full web address/.test($('#subx-url-error').textContent), 1000, 'invalid URL flagged');
+    typeIn($('#subx-url'), 'docs.example.com/essay');
+    ok(!$('[data-fkey="subx-submit"]').disabled && !$('#subx-url').hasAttribute('aria-invalid'), 'valid URL accepted');
+    sec.querySelector('input[value="online_text_entry"]').click();
+    await waitFor(() => $('#subx-text').value === 'Draft text', 1000, 'text kept after switching types');
+    sec.querySelector('input[value="online_url"]').click();
+    await waitFor(() => $('#subx-url').value === 'docs.example.com/essay', 1000, 'URL kept too');
+    // A store refresh rebuilds the detail view; the draft, focus and caret stay.
+    const url = $('#subx-url');
+    url.focus();
+    url.setSelectionRange(4, 4);
+    Gesso.resources.invalidate('assignment:103:21');
+    await sleep(400);
+    ok($('#subx-url').value === 'docs.example.com/essay', 'survives a re-render');
+    ok(shadow.activeElement === url && url.selectionStart === 4, `focus and caret kept across the re-render (focus on ${shadow.activeElement?.id || shadow.activeElement?.tagName})`);
+    // The header's Submit jumps to the section.
+    $('[data-fkey="detail-primary"]').click();
+    await waitFor(() => shadow.activeElement?.getAttribute('data-fkey') === 'subx-type:online_url', 1500, 'focus moved into the section');
+  });
+
+  await check('submitting: the confirmation summarizes, starts on Cancel, Enter never confirms, Cancel/Escape send nothing', async () => {
+    await go('/courses/103/assignments/21');
+    await waitFor(() => SUBX(), 4000, 'section');
+    SUBX().querySelector('input[value="online_text_entry"]').click();
+    typeIn($('#subx-text'), 'First line of my analysis.\nSecond line.\nThird line.\nFourth line.');
+    const writes = window.__mockWrites.length;
+    let dlg = await openConfirm();
+    const text = dlg.textContent;
+    const aName = Gesso.store.get().data.coursework['103'].assignments.find((x) => x.id === '21').name;
+    ok(/Submit to Canvas\?/.test(text) && text.includes(aName), `title and assignment (${aName})`);
+    ok(/Text entry/.test(text) && /First line of my analysis\./.test(text) && /First 3 of 4 lines/.test(text) && /Attempt/.test(text) && /1 of 2/.test(text), `summary: ${text}`);
+    ok(dlg.getAttribute('aria-describedby') === 'subx-confirm-sum', 'the summary describes the dialog');
+    eq(shadow.activeElement?.getAttribute('data-fkey'), 'subx-confirm-cancel', 'initial focus on Cancel, not Submit');
+    const go2 = dlg.querySelector('[data-fkey="subx-confirm-go"]');
+    await sleep(400);
+    go2.focus();
+    go2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await sleep(200);
+    ok(dlg.open && window.__mockWrites.length === writes, 'Enter on Submit did nothing');
+    dlg.querySelector('[data-fkey="subx-confirm-cancel"]').click();
+    await waitFor(() => !$('dialog.dialog--confirm'), 1000, 'closed by Cancel');
+    eq(window.__mockWrites.length, writes, 'Cancel sent nothing');
+    ok($('#subx-text').value.startsWith('First line'), 'input unchanged');
+    dlg = await openConfirm();
+    dlg.dispatchEvent(new Event('cancel', { cancelable: true })); // what Escape does
+    dlg.close();
+    await waitFor(() => !$('dialog.dialog--confirm'), 1000, 'closed by Escape');
+    eq(window.__mockWrites.length, writes, 'Escape sent nothing');
+    ok(!$('.subx-run') && !$('.subx-result'), 'no progress or result');
+  });
+
+  await check('submitting: text — inline progress, "Submitted. Canvas recorded it.", details refresh in place, inputs cleared', async () => {
     delete window.__mockSubs?.['103:21'];
+    Gesso.resources.invalidate('assignment:103:21');
     await go('/courses/103/assignments/21');
-    const btn = await waitFor(() => { const b = $('[data-fkey="detail-primary"]'); return b && b.tagName === 'BUTTON' && b; }, 4000, 'Submit button (full details loaded)');
-    btn.click();
-    const dlg = await waitFor(() => $('dialog[open] form'), 1000, 'dialog');
-    ok(/attempt 1/.test(dlg.textContent), 'says which attempt');
-    const note = dlg.querySelector('.sub-facts__exp');
-    ok(note && !note.hidden && /Experimental/.test(note.textContent), 'text: labeled experimental');
-    const submit = dlg.querySelector('button[type="submit"]');
-    submit.click();
-    await waitFor(() => /Write something/.test(dlg.textContent), 1000, 'empty text rejected');
-    const ta = dlg.querySelector('#sub-text');
-    ta.value = 'UI check text';
-    submit.click();
-    await waitFor(() => /Canvas recorded it/.test($('dialog[open]')?.textContent || ''), 6000, 'confirmed');
+    await waitFor(() => SUBX() && /Attempt 1 of 2/.test($('.subx-facts')?.textContent || ''), 4000, 'fresh section');
+    SUBX().querySelector('input[value="online_text_entry"]').click();
+    typeIn($('#subx-text'), 'UI check text');
+    const dlg = await openConfirm();
+    await confirmGo(dlg);
+    await waitFor(() => $('.subx-run') || $('.subx-result'), 2000, 'inline progress');
+    const done = await waitFor(() => $('.subx-result--ok'), 8000, 'success');
+    ok(/Submitted\. Canvas recorded it\./.test(done.textContent) && /Attempt 1/.test(done.textContent), done.textContent);
     ok(window.__mockSubs['103:21']?.attempt === 1, 'mock recorded');
+    eq($('#subx-text').value, '', 'text cleared');
+    await waitFor(() => /Submitted/.test($('.mysub')?.textContent || '') && /View my text entry/.test($('.mysub')?.textContent || ''), 4000, 'My submission refreshed in place');
+    await waitFor(() => /Attempt 2 of 2/.test($('.subx-facts')?.textContent || ''), 4000, 'next attempt counted');
+    eq($('#subx-title').textContent, 'Resubmit');
   });
 
-  await check('submit here: URL validation, and a dropped submission says to check Canvas', async () => {
+  await check('submitting: URL — a dropped submission says to check Canvas; Check again; no blind resubmit', async () => {
     await go('/courses/103/assignments/21');
-    const btn = await waitFor(() => { const b = $('[data-fkey="detail-primary"]'); return b && b.tagName === 'BUTTON' && /Resubmit/.test(b.textContent) && b; }, 4000, 'Resubmit button');
-    btn.click();
-    const dlg = await waitFor(() => $('dialog[open] form'), 1000, 'dialog');
-    dlg.querySelector('input[value="online_url"]').click();
-    const url = dlg.querySelector('#sub-url');
-    url.value = 'not a url';
-    dlg.querySelector('button[type="submit"]').click();
-    await waitFor(() => /full website address/.test(dlg.textContent), 1000, 'bad URL rejected');
-    url.value = 'example.com/doc';
+    await waitFor(() => SUBX(), 4000, 'section');
+    SUBX().querySelector('input[value="online_url"]').click();
+    typeIn($('#subx-url'), 'example.com/doc');
     window.__mockSubmitBroken = true;
-    dlg.querySelector('button[type="submit"]').click();
-    await waitFor(() => /Check in Canvas/.test(dlg.textContent), 8000, 'posted-but-unconfirmed message');
-    window.__mockSubmitBroken = false;
-    ok(dlg.querySelector('button[type="submit"]').disabled, 'no blind resubmit from the same dialog');
-    await Gesso.settings.update({ experimentalSubmit: false });
+    try {
+      await confirmGo(await openConfirm());
+      const err = await waitFor(() => $('.subx-result--error'), 10000, 'unconfirmed');
+      ok(/Couldn’t confirm/.test(err.textContent) && /Check in Canvas/.test(err.textContent), err.textContent);
+      ok($('[data-fkey="subx-recheck"]') && !$('[data-fkey="subx-retry"]'), 'Check again, no retry');
+      ok($('[data-fkey="subx-submit"]').disabled && /check whether Canvas recorded/i.test($('#subx-why').textContent), 'Submit blocked until checked');
+    } finally { window.__mockSubmitBroken = false; }
+    $('[data-fkey="subx-recheck"]').click();
+    await waitFor(() => /still shows your previous submission/.test($('.subx-result')?.textContent || ''), 6000, 'recheck: not recorded');
+    ok($('[data-fkey="subx-retry"]'), 'now it can be retried');
+    await allOff();
   });
 
-  await check('submit files ("Submit from Gesso", verified): wrong type refused before upload; two files upload and are confirmed', async () => {
-    await Gesso.settings.update({ experimentalSubmit: false, submitFiles: true });
+  await check('submitting: files — drop zone, wrong type refused, two files with per-file progress, confirmed, attempt history refreshed', async () => {
+    await Gesso.settings.update({ submitFiles: true });
     await go('/courses/101/assignments/1');
-    const btn = await waitFor(() => { const b = $('[data-fkey="detail-primary"]'); return b && b.tagName === 'BUTTON' && b; }, 4000, 'Submit button');
-    btn.click();
-    const dlg = await waitFor(() => $('dialog[open] form'), 1000, 'dialog');
-    ok(dlg.querySelector('.sub-facts__exp')?.hidden === true && !/Experimental|not yet verified/i.test(dlg.querySelector('.sub-facts').innerText), 'files: no experimental label');
-    const picker = dlg.querySelector('#sub-files');
-    ok(picker && picker.getAttribute('accept') === '.zip,.java', `accept=${picker?.getAttribute('accept')}`);
-    const add = (files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f)); picker.files = dt.files; picker.dispatchEvent(new Event('change')); };
-    add([new File(['x'], 'notes.txt')]);
-    await waitFor(() => /Not an allowed type/.test(dlg.textContent), 1000, 'type flagged');
-    dlg.querySelector('button[aria-label="Remove notes.txt"]').click();
-    add([new File(['class Main {}'], 'Main.java'), new File(['PK'], 'project.zip')]);
-    const before = window.__mockWrites.length;
-    dlg.querySelector('button[type="submit"]').click();
-    await waitFor(() => /Canvas recorded it/.test($('dialog[open]')?.textContent || ''), 15000, 'confirmed');
-    ok(/Main\.java, project\.zip/.test($('dialog[open]').textContent), 'lists the files');
-    ok(window.__mockWrites.slice(before).some((w) => w.body?.submission?.submission_type === 'online_upload'), 'submitted as online_upload');
-    await Gesso.settings.update({ experimentalSubmit: false, submitFiles: false });
+    const sec = await waitFor(() => SUBX(), 4000, 'section');
+    ok($('.subx-seg').hidden, 'files only');
+    ok($('#subx-file').getAttribute('accept') === '.zip,.java' && /Allowed: \.zip, \.java/.test($('#subx-file-hint').textContent), 'allowed types');
+    await waitFor(() => /free in your Canvas files/.test($('#subx-file-hint').textContent), 3000, 'size check uses the free space');
+    addFiles([new File(['x'], 'notes.txt')]);
+    await waitFor(() => /Not an allowed type/.test(sec.textContent), 1000, 'type flagged');
+    ok($('[data-fkey="subx-submit"]').disabled, 'disabled with a bad file');
+    ok(!/Waiting|Queued/.test($('.sub-files').textContent), 'no status words before submitting');
+    $('button[aria-label="Remove notes.txt"]').click();
+    // Drop onto the zone.
+    const dt = new DataTransfer();
+    dt.items.add(new File(['class Main {}'], 'Main.java'));
+    dt.items.add(new File(['PK'], 'project.zip'));
+    $('.subx-drop').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    await waitFor(() => $('.sub-files').children.length === 2 && !$('[data-fkey="subx-submit"]').disabled, 1000, 'two files dropped, valid');
+    const dlg = await openConfirm();
+    ok(/Main\.java/.test(dlg.textContent) && /project\.zip/.test(dlg.textContent) && /File upload/.test(dlg.textContent) && /bytes/.test(dlg.textContent), `confirm lists files and sizes: ${dlg.textContent}`);
+    window.__mockUploadDelay = 400;
+    const seen = new Set();
+    const watch = setInterval(() => { if ($('.subx-run [role="progressbar"]')) seen.add('bar'); if (/Queued/.test($('.subx-run')?.textContent || '')) seen.add('queued'); if ($('[data-fkey="subx-cancel"]:not([disabled])')) seen.add('cancel'); }, 30);
+    try {
+      await confirmGo(dlg);
+      await waitFor(() => $('.subx-result--ok'), 20000, 'confirmed');
+    } finally { clearInterval(watch); window.__mockUploadDelay = 0; }
+    ok(seen.has('bar') && seen.has('cancel'), `progress bars and a Cancel button while uploading: ${[...seen]}`);
+    ok(/Main\.java, project\.zip/.test($('.subx-result--ok').textContent), 'lists the files');
+    eq($('.sub-files')?.children.length || 0, 0, 'files cleared');
+    await waitFor(() => /Main\.java/.test($('.mysub')?.textContent || ''), 4000, 'My submission shows the files');
+  });
+
+  await check('submitting: a stalled upload ends in an error naming the step, with Retry failed files and Submit in Canvas instead', async () => {
+    const saved = { ...Gesso.steps.TIMING };
+    Object.assign(Gesso.steps.TIMING, { stallMs: 400, minBytesPerSec: 1e9, retryDelayMs: 20 });
+    try {
+      await go('/courses/101/assignments/1');
+      await waitFor(() => SUBX() && $('#subx-file'), 4000, 'section');
+      addFiles([new File(['class A {}'], 'A.java'), new File(['class B {}'], 'B.java')]);
+      window.__mockUploadNoProgress = 2; // A.java and its automatic retry
+      await confirmGo(await openConfirm());
+      const err = await waitFor(() => $('.subx-result--error'), 15000, 'error');
+      ok(/Not submitted/.test(err.textContent) && /1 of 2 files didn’t upload/.test(err.textContent), err.textContent);
+      ok(/A\.java: The upload of A\.java stalled/.test(err.textContent), 'names the file and what happened');
+      ok(/Failed at step 2 of 3, sending the file/.test($('.sub-files').textContent), `the file row names the step: ${$('.sub-files').textContent}`);
+      const retry = $('[data-fkey="subx-retry"]');
+      ok(retry && retry.textContent === 'Retry failed files', 'Retry failed files');
+      ok(/Submit in Canvas instead/.test($('[data-fkey="subx-result-canvas"]').textContent), 'Submit in Canvas instead');
+      ok(err.getAttribute('role') === 'alert', 'announced');
+      const before = window.__mockWrites.filter((w) => /self\/files$/.test(w.path)).length;
+      retry.click();
+      await waitFor(() => $('.subx-result--ok'), 15000, 'retry confirmed');
+      eq(window.__mockWrites.filter((w) => /self\/files$/.test(w.path)).length - before, 1, 'only A.java re-sent');
+      await waitFor(() => $('.attempts') && $('.attempts').children.length >= 2, 4000, 'Past attempts lists both attempts');
+    } finally {
+      Object.assign(Gesso.steps.TIMING, saved);
+      window.__mockUploadNoProgress = undefined;
+      await allOff();
+    }
+  });
+
+  await check('#/debug → Simulate a display failure: a banner (no reload) while a Submit section holds input; a reload once it’s cleared', async () => {
+    const reloads = [];
+    const orig = Gesso.health.reload;
+    Gesso.health.reload = (why) => reloads.push(why);
+    // Reloads only ever happen in a visible tab; the offscreen runner may count as hidden.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    await Gesso.settings.update({ submitText: true });
+    try {
+      await go('/courses/103/assignments/21');
+      const ta = await waitFor(() => $('#subx-text'), 4000, 'Submit section');
+      ta.value = 'draft';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      await go('/debug');
+      (await waitFor(() => $('[data-fkey="health-simulate"]'), 2000, 'button')).click();
+      const banner = await waitFor(() => document.querySelector('[data-health-banner]'), 1000, 'banner');
+      ok(/unsaved input in the Submit section/.test(banner.textContent), banner.textContent);
+      eq(reloads.length, 0, 'no reload over the draft');
+      banner.querySelector('button:last-child').click(); // Dismiss
+      ok(!document.querySelector('[data-health-banner]'), 'dismissed');
+      await go('/courses/103/assignments/21');
+      const ta2 = await waitFor(() => $('#subx-text'), 4000, 'section again');
+      eq(ta2.value, 'draft', 'the draft survived');
+      ta2.value = '';
+      ta2.dispatchEvent(new Event('input', { bubbles: true }));
+      // Earlier checks left drafts too (e.g. the URL of the unconfirmed submission): they count, so clear them all.
+      for (const [cid, aid] of [['103', '21'], ['101', '1']]) {
+        const st = Gesso.submitSection.forAssignment(cid, aid).state();
+        Object.assign(st, { text: '', url: '', comment: '', entries: [], phase: 'edit', result: null });
+      }
+      eq(Gesso.health.unsavedWork(), '', 'nothing unsaved anywhere now');
+      await go('/debug');
+      (await waitFor(() => $('[data-fkey="health-simulate"]'), 2000, 'button')).click();
+      eq(reloads, ['simulated display failure (#/debug)'], 'nothing unsaved: the normal reload path');
+    } finally {
+      Gesso.health.reload = orig;
+      Gesso.health._reset();
+      delete document.visibilityState; // back to the real one
+      await Gesso.settings.update({ submitText: false });
+    }
   });
 
   await check('#/debug shows no tokens or verifiers', async () => {
@@ -559,6 +721,36 @@
     await go('/courses/101/recordings');
     await waitFor(() => recFrame(), 3000, 'frame again');
     eq($('[data-fkey="rec-settings"]').getAttribute('href'), '#/settings?section=recordings', 'help line links to the setting');
+  });
+
+  await check('settings: General is short (themes on their own page); index, ?section= links and old theme links land correctly', async () => {
+    await go('/settings');
+    const page = await waitFor(() => $('.settings-page'), 2000, 'General');
+    const tabs = [...page.querySelectorAll('.set-tabs .tabs__tab')];
+    eq(tabs.map((t) => t.textContent), ['General', 'Themes']);
+    eq(tabs[0].getAttribute('aria-current'), 'page');
+    ok(!page.querySelector('.tgallery') && !page.querySelector('#set-custom'), 'no gallery or editor on General');
+    ok(page.querySelector('#set-look') && /Theme: /.test(page.querySelector('#set-look').textContent) && page.querySelector('[data-fkey="set-density:compact"]') && page.querySelector('[data-fkey="set-theme:light"]'), 'compact Appearance: theme, mode, density');
+    const recTop = $('#set-recordings').getBoundingClientRect().top + window.scrollY;
+    ok(recTop < 2000, `Recordings is near the top now (${Math.round(recTop)} px; was ~3,200 px)`);
+    eq([...page.querySelectorAll('.set-index__link')].map((a) => a.textContent), ['Appearance', 'Dashboard', 'Grades', 'Courses', 'Canvas pages', 'Recordings', 'Submitting', 'Keyboard', 'Data', 'About', 'Themes']);
+    // The index scrolls to Submitting and focuses its first switch.
+    $('[data-fkey="set-index:submit"]').click();
+    await waitFor(() => shadow.activeElement?.getAttribute('data-fkey') === 'set-submit-files', 3000, 'focus on the first Submitting switch');
+    // Themes page: the gallery, the editor entry, import, seasonal.
+    $('[data-fkey="set-themes-link"]').click();
+    await waitFor(() => location.hash === '#/settings/themes' && $('.tgallery'), 2000, 'Themes page');
+    ok($('[data-fkey="set-theme-import"]') && $('[data-fkey="set-seasonal"]') && $('[data-fkey="theme:custom"]') && $('[data-fkey="set-decorations"]'), 'gallery, import, seasonal, custom, decorations');
+    ok(!$('#set-recordings') && !$('.set-index'), 'nothing else on the Themes page');
+    eq([...shadow.querySelectorAll('.set-tabs .tabs__tab')][1].getAttribute('aria-current'), 'page');
+    // An old link to the Appearance section opens the Themes page.
+    await go('/settings?section=appearance');
+    await waitFor(() => $('.tgallery') && $('#set-appearance'), 2000, 'old ?section=appearance lands on Themes');
+    // Settings → Recordings still lands.
+    await go('/settings?section=recordings');
+    await waitFor(() => shadow.activeElement?.getAttribute('data-fkey') === 'set-recordings:gesso', 3000, 'Recordings focused');
+    // ⌘K finds Themes.
+    eq(Gesso.search.search(Gesso.search.buildIndex(Gesso.store.get()), 'themes')[0]?.id, 'view:themes');
   });
 
   const failed = results.filter((r) => !r.ok);

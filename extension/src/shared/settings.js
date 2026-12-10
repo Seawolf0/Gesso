@@ -34,9 +34,10 @@
    * @property {string[]} nativeDarkOff       Page types kept light (see Gesso.nativeDark.PAGE_TYPES)
    * @property {boolean} darkPdfs             Also darken PDF / document previews (inverts images inside them too)
    * @property {boolean} darkEditor           Darken the rich content editor (off = it looks like the published page)
-   * @property {boolean} submitFiles          "Submit from Gesso": file-upload submissions. Off by default.
+   * @property {boolean} submitFiles          "Submit from Gesso" → File uploads. Off by default.
+   * @property {boolean} submitText           "Submit from Gesso" → Text entry. Off by default.
+   * @property {boolean} submitUrl            "Submit from Gesso" → Website URLs. Off by default.
    * @property {'gesso'|'tab'} recordingsOpen  Panopto recordings: shown inside Gesso, or a card that opens them in a new tab.
-   * @property {boolean} experimentalSubmit   Text/URL submission from Gesso: experimental, not yet verified with a real submission. Off by default.
    */
 
   /** @type {Settings} */
@@ -62,8 +63,9 @@
     darkPdfs: false,
     darkEditor: true,
     submitFiles: false,
+    submitText: false,
+    submitUrl: false,
     recordingsOpen: 'gesso',
-    experimentalSubmit: false,
   });
 
   /** @returns {Promise<Settings>} */
@@ -97,10 +99,16 @@
       if (s.themeId === 'custom' && !s.customTheme) s.themeId = 'gesso';
     }
     if (s.courseColors !== 'theme') s.courseColors = 'canvas';
-    // Before 1.2.1 one experimental switch covered files, text and URL. Someone
-    // who had it on keeps file submission (now its own setting); it stays an opt-in.
-    if (stored && !('submitFiles' in stored) && stored.experimentalSubmit === true) s.submitFiles = true;
-    s.submitFiles = s.submitFiles === true;
+    // Submitting from Gesso: one switch per type, all opt-in. Before 1.2.1 one
+    // experimental switch (`experimentalSubmit`) covered all three types; from
+    // 1.2.1 to 1.3 it covered text and URL only. Whoever had it on keeps those
+    // types (an explicit opt-in); the old key is dropped at the next save.
+    const legacy = !!stored && stored.experimentalSubmit === true;
+    for (const k of /** @type {const} */ (['submitFiles', 'submitText', 'submitUrl'])) {
+      if (legacy && !(k in stored)) s[k] = true;
+      s[k] = s[k] === true;
+    }
+    delete (/** @type {any} */ (s)).experimentalSubmit;
     if (s.recordingsOpen !== 'tab') s.recordingsOpen = 'gesso';
     s.seasonal = s.seasonal === true;
     s.decorations = s.decorations !== false;

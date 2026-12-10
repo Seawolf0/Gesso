@@ -51,6 +51,8 @@
   const foreignDiv = (id, text = 'Canvas content') => { const d = document.createElement('div'); d.id = id; d.textContent = text; return d; };
 
   await waitFor(() => window.__ready && window.__ready(), 8000, 'app ready');
+  // Checks and reloads only happen in a visible tab: every check runs visible unless it says otherwise.
+  visible(true);
   // Exactly like the live page: our root registered as ours, and the injected-element hider running.
   Gesso.own.add(host);
   Gesso.takeover.hideForeignElements(host);
@@ -120,17 +122,185 @@
     ok(visibleContent(), `visible: ${problems()}`);
   });
 
-  await check('remount while a page rule hides the root → verification fails by name, one reload, no false success', async () => {
+  await check('visible tab, a page rule hides the root → forced visible and verified, no reload, no false success first', async () => {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(`#${host.id} { display: none !important; }`);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-        try {
+    try {
       replaceBody(foreignDiv('x'));
+      await waitFor(() => since().some((e) => /repaired/.test(e.action)), 2000, 'repaired');
+      const evs = since();
+      ok(evs.some((e) => /the root is display:none/.test(e.cause) && /forced the root visible/.test(e.action)), JSON.stringify(evs));
+      ok(visibleContent(), `visible: ${problems()}`);
+      eq(reloads.length, 0, 'no reload');
+    } finally { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); host.style.removeProperty('display'); host.style.removeProperty('visibility'); host.style.removeProperty('opacity'); }
+  });
+
+  await check('visible tab, <body> genuinely hidden by a page rule → can’t be repaired → verification fails by name, one reload', async () => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('body { visibility: hidden !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    try {
+      replaceBody(foreignDiv('x2'));
       await waitFor(() => reloads.length === 1, 2000, 'reload');
       const evs = since();
-      ok(evs.some((e) => /verification failed/.test(e.cause) && /the root is display:none/.test(e.cause) && /reloading/.test(e.action)), JSON.stringify(evs));
+      ok(evs.some((e) => /verification failed/.test(e.cause) && /<body> is visibility:hidden/.test(e.cause) && /reloading/.test(e.action)), JSON.stringify(evs));
       ok(!evs.some((e) => e.action === 'verified visible'), 'never logged success');
-    } finally { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); }
+    } finally { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); host.style.removeProperty('display'); host.style.removeProperty('visibility'); host.style.removeProperty('opacity'); }
+  });
+
+  await check('hit test: elementFromPoint returning the root itself passes; so does a hit the shadow root finds inside', async () => {
+    const orig = document.elementFromPoint;
+    const sh = host.shadowRoot;
+    const origShadow = sh.elementFromPoint;
+    try {
+      document.elementFromPoint = () => host;
+      eq(Gesso.health.visibilityProblems(host), [], 'the root itself');
+      document.elementFromPoint = () => null;
+      sh.elementFromPoint = () => sh.querySelector('main');
+      eq(Gesso.health.visibilityProblems(host), [], 'nothing at the page level, but the shadow root hits its own content');
+      const cover = foreignDiv('cover');
+      document.elementFromPoint = () => cover;
+      sh.elementFromPoint = () => cover;
+      ok(/the middle of the window shows <div#cover>/.test(Gesso.health.visibilityProblems(host).join()), 'something else on top is still caught');
+    } finally { document.elementFromPoint = orig; sh.elementFromPoint = origShadow; }
+  });
+
+  await check('hidden tab: a replacement whose check would fail → remounted, no check and no reload while hidden; checked once when shown', async () => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('body { visibility: hidden !important; }'); // would fail verification
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    visible(false);
+    try {
+      replaceBody(foreignDiv('while-hidden'));
+      await waitFor(() => host.parentElement === document.body && since().some((e) => /deferred until the tab is visible/.test(e.action)), 2000, 'remounted, check deferred');
+      await sleep(400);
+      eq(reloads.length, 0, 'no reload while hidden');
+      ok(!since().some((e) => /verification failed|verified visible/.test(`${e.cause} ${e.action}`)), `nothing verified while hidden: ${JSON.stringify(since())}`);
+      ok(Gesso.health.pending(), 'a check waits for the tab');
+      // The page fixed itself meanwhile; the tab is shown: one check, it passes.
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+      visible(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => since().some((e) => /checked when the tab was shown/.test(e.cause) && e.action === 'verified visible'), 2000, 'checked once on show');
+      eq(reloads.length, 0, 'no reload');
+      ok(!Gesso.health.pending(), 'nothing left waiting');
+    } finally { visible(true); document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); }
+  });
+
+  await check('hidden tab, still broken when shown → the check runs on show and recovers (one reload, in a visible tab)', async () => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('body { visibility: hidden !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    visible(false);
+    try {
+      replaceBody(foreignDiv('still-broken'));
+      await waitFor(() => since().some((e) => /deferred/.test(e.action)), 2000, 'deferred');
+      await sleep(300);
+      eq(reloads.length, 0, 'none while hidden');
+      visible(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => reloads.length === 1, 2000, 'reload once shown');
+      ok(since().some((e) => /checked when the tab was shown/.test(e.cause) && /reloading/.test(e.action) && e.visibility === 'visible'), JSON.stringify(since()));
+    } finally { visible(true); document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); host.style.removeProperty('display'); host.style.removeProperty('visibility'); host.style.removeProperty('opacity'); }
+  });
+
+  await check('an older copy’s root (unstamped, or stamped earlier) never makes this copy stand down; covering the window, it’s hidden', async () => {
+    host.setAttribute('data-gesso-born', String(Date.now()));
+    const old = document.createElement('div');
+    old.id = host.id;
+    Gesso.own.add(old); // same script context: same token and node set
+    const sh = old.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('.app { display: grid; min-height: 100vh; }');
+    sh.adoptedStyleSheets = [sheet];
+    sh.innerHTML = '<div class="app"><main>Older copy</main></div>';
+    try {
+      replaceBody(old); // the older copy's root first, this copy's appended after it (below the fold)
+      await waitFor(() => since().some((e) => e.action === 'verified visible' || /verification failed/.test(e.cause)), 2000, 'checked');
+      ok(!Gesso.health.isRetired(), 'did not stand down for an older copy');
+      ok(getComputedStyle(old).display === 'none' && since().some((e) => /covered the window/.test(e.cause) && e.action === 'hid it'), JSON.stringify(since()));
+      ok(visibleContent(), `visible: ${problems()}`);
+      eq(reloads.length, 0, 'no reload');
+    } finally { old.remove(); host.removeAttribute('data-gesso-born'); }
+  });
+
+  await check('unsaved Submit section → no automatic reload (verification, startup watchdog, dead extension): a banner with Reload', async () => {
+    await Gesso.settings.update({ submitText: true });
+    location.hash = '/courses/103/assignments/21';
+    const ta = await waitFor(() => $('#subx-text'), 4000, 'Submit section');
+    ta.value = 'Half-written answer';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ok(/unsaved input in the Submit section of “/.test(Gesso.health.unsavedWork()), `unsaved: ${Gesso.health.unsavedWork()}`);
+    ok($('#submit-section').getAttribute('data-unsaved'), 'marked for other copies');
+    // 1. A real verification failure on a visible tab.
+    const sheets = [...shadow.adoptedStyleSheets];
+    shadow.adoptedStyleSheets = [];
+    try {
+      replaceBody(foreignDiv('while-typing'));
+      const banner = await waitFor(() => document.querySelector('[data-health-banner]'), 2000, 'banner');
+      eq(reloads.length, 0, 'no reload over unsaved input');
+      ok(/didn’t reload the page because there’s unsaved input/.test(banner.textContent) && banner.getAttribute('role') === 'alert', banner.textContent);
+      ok(!$('[data-health-card]'), 'no covering card');
+      ok(since().some((e) => /not reloading: unsaved input/.test(e.action)), JSON.stringify(since()));
+      banner.querySelector('[data-health-banner-reload]').click();
+      eq(reloads, ['banner: Reload'], 'Reload in the banner is yours to press');
+    } finally { shadow.adoptedStyleSheets = sheets; }
+    Gesso.health._reset();
+    reloads = [];
+    // 2. The startup watchdog (a copy that never painted).
+    const fake = document.createElement('div');
+    fake.id = 'never-painted';
+    const fakeShadow = fake.attachShadow({ mode: 'open' });
+    document.body.append(fake);
+    Gesso.health.startupWatchdog({ host: fake, shadow: fakeShadow }, { onFatal: () => {}, delayMs: 20 });
+    await waitFor(() => document.querySelector('[data-health-banner]'), 2000, 'startup banner');
+    eq(reloads.length, 0, 'watchdog: no reload over unsaved input');
+    fake.remove();
+    Gesso.health._reset();
+    // 3. The extension restarted and the page was replaced.
+    const id = browser.runtime.id;
+    delete browser.runtime.id;
+    try {
+      replaceBody(foreignDiv('restart-while-typing'));
+      await waitFor(() => document.querySelector('[data-health-banner]') && host.isConnected, 2000, 'root back with a banner');
+      eq(reloads.length, 0, 'dead extension: no reload over unsaved input');
+      ok($('#subx-text').value === 'Half-written answer', 'the input is still there to copy');
+    } finally { browser.runtime.id = id; }
+    // An upload in progress counts too (any copy's check).
+    ta.value = '';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    eq(Gesso.health.unsavedWork(), '', 'nothing unsaved once cleared');
+    const fakeUpload = () => 'an upload in progress for “Project 3”';
+    Gesso.unsavedWork.add(fakeUpload);
+    try { ok(/upload in progress/.test(Gesso.health.unsavedWork()), 'running uploads are unsaved work'); } finally { Gesso.unsavedWork.delete(fakeUpload); }
+    await Gesso.settings.update({ submitText: false });
+    location.hash = '/';
+  });
+
+  await check('startup watchdog: hidden → deferred; another copy showing Gesso → steps aside; nothing showing → one reload', async () => {
+    const mk = (id) => { const d = document.createElement('div'); d.id = id; const sh = d.attachShadow({ mode: 'open' }); document.body.append(d); return { host: d, shadow: sh }; };
+    // Hidden: nothing happens until shown.
+    visible(false);
+    const a = mk('copy-a');
+    try {
+      Gesso.health.startupWatchdog(a, { onFatal: () => {}, delayMs: 20 });
+      await waitFor(() => since().some((e) => /nothing painted/.test(e.cause) && /deferred/.test(e.action)), 2000, 'deferred');
+      await sleep(300);
+      eq(reloads.length, 0, 'no reload while hidden');
+      visible(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => reloads.length === 1, 8000, 'reload once shown (3 s grace)');
+    } finally { visible(true); a.host.remove(); }
+    Gesso.health._reset();
+    reloads = [];
+    // Another copy (this page's own root, same id) is showing Gesso: step aside, no reload.
+    const b = mk(host.id);
+    Gesso.health.startupWatchdog(b, { onFatal: () => {}, delayMs: 20 });
+    await waitFor(() => since().some((e) => /stepped aside/.test(e.action)), 2000, 'stepped aside');
+    ok(!b.host.isConnected, 'its unpainted root removed');
+    eq(reloads.length, 0, 'no reload');
+    Gesso.health._reset();
   });
 
   await check('remount after the shadow root lost its styles → verification fails, one reload; again within 2 min → card', async () => {
@@ -201,7 +371,7 @@
       await sleep(30);
       ok(visibleContent(), `visible: ${problems()}`);
       eq(reloads.length, 0, 'no reload');
-    } finally { visible(false); }
+    } finally { visible(true); }
   });
 
   await check('extension context gone on return → "updated or restarted" card; cleared when it responds again', async () => {
@@ -216,7 +386,7 @@
     } finally {
       browser.runtime.id = id;
       document.dispatchEvent(new Event('visibilitychange'));
-      visible(false);
+      visible(true);
     }
     await sleep(20);
     ok(!$('[data-health-card]'), 'card gone');
@@ -252,7 +422,7 @@
       await waitFor(() => Gesso.store.get().sync.error?.kind === 'auth', 3000, 'auth error');
       await sleep(50);
       ok(/logged out/i.test($('main').textContent) && visibleContent(), `visible: ${problems()}`);
-    } finally { window.__mockFail = undefined; visible(false); }
+    } finally { window.__mockFail = undefined; visible(true); }
   });
 
   await check('app frame gone for good → one reload, then a card', async () => {
@@ -318,6 +488,28 @@
     await waitFor(() => Gesso.health.isRetired(), 1000, 'stood down');
     await waitFor(() => reloads.length === 1, 7000, 'reload after the grace period');
     ok(since().some((e) => /newer copy isn’t showing anything/.test(e.cause) && /app frame is missing|no styles|0×0/.test(e.cause) && /reloading/.test(e.action)), JSON.stringify(since()));
+  });
+
+  await check('LIVE BUG (1.4 recovery log): a newer copy in the SAME script context (same token) replaces <body> in a hidden tab → stands down, no reload', async () => {
+    document.querySelectorAll(`#${host.id}`).forEach((d) => d.remove());
+    document.body.append(host);
+    Gesso.health._reset({ unretire: true });
+    visible(false);
+    try {
+      const fresh = newerRoot(true);
+      fresh.removeAttribute(Gesso.own.attr);
+      Gesso.own.add(fresh); // what a same-context copy's takeover.mount() does: this copy's token, in this copy's set
+      replaceBody(fresh);
+      await waitFor(() => Gesso.health.isRetired(), 1000, 'stood down');
+      ok(!host.isConnected && document.querySelectorAll(`#${host.id}`).length === 1, 'one root: the newer one');
+      ok(!since().some((e) => /verification failed|reloading/.test(`${e.cause} ${e.action}`)), JSON.stringify(since()));
+      await sleep(4500);
+      eq(reloads.length, 0, 'no reload while hidden');
+      visible(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => since().some((e) => /newer copy is showing/.test(e.cause)), 8000, 'newer copy checked once shown');
+      eq(reloads.length, 0, 'no reload');
+    } finally { visible(true); }
   });
 
   const failed = results.filter((r) => !r.ok);

@@ -193,10 +193,11 @@
    * with history, comments, and rubric assessment. Uses the numeric user id
    * (the docs don't promise that "self" works here).
    */
-  function getMySubmission(/** @type {string} */ courseId, /** @type {string} */ assignmentId, /** @type {string} */ userId) {
+  /** @param {string} courseId @param {string} assignmentId @param {string} userId @param {{ signal?: AbortSignal }} [opts] */
+  function getMySubmission(courseId, assignmentId, userId, opts) {
     return get(`/api/v1/courses/${cid(courseId)}/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(userId)}`, {
       'include[]': ['submission_history', 'submission_comments', 'rubric_assessment'],
-    });
+    }, opts);
   }
 
   /**
@@ -353,11 +354,16 @@
    * submission[submission_type] must be one the assignment allows, or Canvas
    * returns 400. `body` is an HTML snippet that Canvas sanitizes like its web
    * UI; `url` must be http(s) (no scheme → http). comment[text_comment] is
-   * optional. Sent as JSON like every other write here.
-   * @param {{ submission: { submission_type: 'online_text_entry'|'online_url', body?: string, url?: string }, comment?: { text_comment: string } }} body
+   * optional. Sent as JSON like every other write here (confirmed live for
+   * all three types).
+   * @param {string} courseId @param {string} assignmentId
+   * @param {{ submission: { submission_type: string, body?: string, url?: string, file_ids?: string[] }, comment?: { text_comment: string } }} body
+   * @param {{ signal?: AbortSignal }} [opts]
    */
-  function submitAssignment(/** @type {string} */ courseId, /** @type {string} */ assignmentId, body) {
-    return write('POST', `/api/v1/courses/${cid(courseId)}/assignments/${encodeURIComponent(assignmentId)}/submissions`, body);
+  function submitAssignment(courseId, assignmentId, body, opts = {}) {
+    // Sent once (no automatic retry): a timeout or 5xx may still have been recorded,
+    // and a retry would make a second attempt. The caller re-reads the submission instead.
+    return write('POST', `/api/v1/courses/${cid(courseId)}/assignments/${encodeURIComponent(assignmentId)}/submissions`, body, { signal: opts.signal, retry: false });
   }
 
   Gesso.api.canvas = {

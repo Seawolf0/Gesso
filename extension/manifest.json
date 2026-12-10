@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Gesso",
   "short_name": "Gesso",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "An unofficial dashboard for Canvas: a faster, dark-first view of your courses. Runs entirely on your Mac. Not affiliated with Instructure.",
   "icons": {
     "48": "icons/icon-48.png",
@@ -63,6 +63,7 @@
         "src/content/data/tools.js",
         "src/content/data/grade-sources.js",
         "src/content/data/summary.js",
+        "src/content/data/steps.js",
         "src/content/data/submit.js",
         "src/content/data/upload.js",
 
@@ -86,7 +87,7 @@
         "src/content/ui/charts.js",
         "src/content/ui/overlays.js",
         "src/content/ui/planner-ui.js",
-        "src/content/ui/submit-dialog.js",
+        "src/content/ui/submit-section.js",
         "src/content/ui/palette.js",
         "src/content/ui/shortcuts.js",
         "src/content/ui/assignment-table.js",

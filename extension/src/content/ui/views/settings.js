@@ -5,22 +5,26 @@
  * re-renders right away (Gesso.settings notifies this tab itself), and
  * other tabs and the popup pick changes up too (storage events, plus pings).
  *
- *   Appearance      theme gallery, mode, accent, course colors, density (ui/theme-editor.js)
- *   Custom theme    the custom theme editor, when the custom theme is selected
- *   Dashboard       default view, "due soon" window
- *   Grades          GPA scale (the Grades page's dialog)
- *   Courses         courses hidden from Gesso
- *   Canvas pages    Gesso button on/off, dark mode
- *   Recordings      Panopto inside Gesso, or a card that opens it in a new tab
- *   Submitting      "Submit from Gesso" (file uploads; verified)
- *   Experimental    text and website-URL submission (not yet verified)
- *   Keyboard        shortcut list
- *   Data            clear cached data, reset settings
- *   About           version, tagline, the trademark disclaimer
+ * Two pages, with tabs at the top:
+ *   General  #/settings
+ *     Appearance      the theme showing, mode, density, and a link to Themes
+ *     Dashboard       default view, "due soon" window
+ *     Grades          GPA scale (the Grades page's dialog)
+ *     Courses         courses hidden from Gesso
+ *     Canvas pages    Gesso button on/off, dark mode
+ *     Recordings      Panopto inside Gesso, or a card that opens it in a new tab
+ *     Submitting      "Submit from Gesso": file uploads, text entry, website URLs
+ *     Keyboard        shortcut list
+ *     Data            clear cached data, reset settings
+ *     About           version, tagline, the trademark disclaimer
+ *   Themes   #/settings/themes
+ *     the theme gallery, seasonal options, mode, accent, course colors,
+ *     decorations, import, and the custom theme editor (ui/theme-editor.js)
  *
- * An "On this page" index at the top links to each section;
- * `#/settings?section=<name>` (e.g. recordings) scrolls to that section and
- * focuses its first control.
+ * The General page has an "On this page" index. `#/settings?section=<name>`
+ * scrolls to that section and focuses its first control; a section that
+ * lives on the Themes page (appearance, custom, themes) opens that page
+ * there, so older links keep working.
  */
 (() => {
   const { h } = Gesso.dom;
@@ -98,17 +102,33 @@
         choice('tab', 'In a new tab (show a card)', 'The Recordings tab shows a card with "Open Panopto in a new tab" instead of Panopto itself. Pick this if Panopto ever stays blank or asks you to sign in inside Gesso.')));
   }
 
-  /** Sections, in page order, for the index and `?section=`. */
+  /** The General page's sections, in page order, for the index and `?section=`. */
   const SECTIONS = /** @type {[string, string][]} */ ([
-    ['appearance', 'Appearance'], ['dashboard', 'Dashboard'], ['grades', 'Grades'], ['courses', 'Courses'],
-    ['native', 'Canvas pages'], ['recordings', 'Recordings'], ['submit', 'Submitting'], ['experimental', 'Experimental'],
+    ['look', 'Appearance'], ['dashboard', 'Dashboard'], ['grades', 'Grades'], ['courses', 'Courses'],
+    ['native', 'Canvas pages'], ['recordings', 'Recordings'], ['submit', 'Submitting'],
     ['keys', 'Keyboard'], ['data', 'Data'], ['about', 'About'],
   ]);
+  /** `?section=` names that live on the Themes page. */
+  const THEME_SECTIONS = new Set(['appearance', 'themes', 'theme', 'custom']);
+
+  /** Which page: the route's tab, or Themes for a theme section linked from anywhere. */
+  function pageOf(/** @type {any} */ route) {
+    if (route.params.tab === 'themes') return 'themes';
+    return THEME_SECTIONS.has(route.query.get('section') || '') ? 'themes' : 'general';
+  }
+
+  function pageTabs(/** @type {'general'|'themes'} */ page) {
+    return h('div', { class: 'set-tabs' }, ui.navTabs([
+      { href: Gesso.router.href('/settings'), label: 'General', current: page === 'general' },
+      { href: Gesso.router.href('/settings/themes'), label: 'Themes', current: page === 'themes' },
+    ], 'Settings pages'));
+  }
 
   function sectionIndex() {
     return h('nav', { class: 'set-index', 'aria-label': 'Settings sections' },
       h('span', { class: 'set-index__label' }, 'On this page'),
-      SECTIONS.map(([id, label]) => h('a', { class: 'set-index__link', href: Gesso.router.href(`/settings?section=${id}`), 'data-fkey': `set-index:${id}` }, label)));
+      SECTIONS.map(([id, label]) => h('a', { class: 'set-index__link', href: Gesso.router.href(`/settings?section=${id}`), 'data-fkey': `set-index:${id}` }, label)),
+      h('a', { class: 'set-index__link set-index__link--out', href: Gesso.router.href('/settings/themes'), 'data-fkey': 'set-index:themes' }, 'Themes', icon('chevronRight', { size: 12 })));
   }
 
   /** The `?section=` already scrolled to; cleared on every navigation so a repeat visit scrolls again. */
@@ -120,9 +140,11 @@
     const section = Gesso.router.parse().query.get('section');
     if (!section || revealed === section) return;
     revealed = section;
+    // Older names for the Themes page's panels.
+    const id = section === 'themes' || section === 'theme' ? 'appearance' : section;
     // After the app has put the page in place (a timer, not rAF: rAF waits while a tab is hidden).
     setTimeout(() => {
-      const panel = /** @type {HTMLElement|null} */ (page.querySelector(`#set-${CSS.escape(section)}`));
+      const panel = /** @type {HTMLElement|null} */ (page.querySelector(`#set-${CSS.escape(id)}`));
       if (!panel) return;
       const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
       panel.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
@@ -143,8 +165,8 @@
     const dlg = Gesso.overlays.dialog({
       title: 'Reset settings?', class: 'dialog--narrow',
       body: h('div', { class: 'form' },
-        h('p', null, 'Theme (back to Gesso, dark), accent, course colors, density, default view, the due-soon window, the GPA scale, the Gesso button, Canvas-page dark mode and where recordings open go back to their defaults.'),
-        h('p', { class: 'muted' }, 'Kept: your custom theme (pick it again in Appearance), hidden courses, GPA credits and exclusions, and everything saved in Canvas (nicknames, colors, to-dos, done and snoozed items).'),
+        h('p', null, 'Theme (back to Gesso, dark), accent, course colors, density, default view, the due-soon window, the GPA scale, the Gesso button, Canvas-page dark mode, where recordings open and the Submit from Gesso switches (off) go back to their defaults.'),
+        h('p', { class: 'muted' }, 'Kept: your custom theme (pick it again in Settings → Themes), hidden courses, GPA credits and exclusions, and everything saved in Canvas (nicknames, colors, to-dos, done and snoozed items).'),
         h('div', { class: 'form__actions' },
           h('span', { style: { flex: '1' } }),
           h('button', { class: 'btn', type: 'button', onClick: () => dlg.close() }, 'Cancel'),
@@ -152,7 +174,32 @@
     });
   }
 
+  /** Settings → Submitting: one switch per type, all off by default. */
+  function submitPanel(/** @type {any} */ s) {
+    const type = (/** @type {string} */ key, /** @type {string} */ fkey, /** @type {string} */ label, /** @type {string} */ hint) =>
+      h('label', { class: 'set-check' }, check(fkey, !!s[key], (on) => update({ [key]: on })), h('span', null, label, h('span', { class: 'set-hint' }, hint)));
+    return ui.panel({ title: 'Submitting', icon: 'upload', id: 'set-submit',
+      subtitle: 'Submit assignments from Gesso, in a Submit section on the assignment page. Off by default; "Submit in Canvas" always works.' },
+      h('fieldset', { class: 'set-group set-group--last' },
+        h('legend', { class: 'set-legend' }, 'Submit from Gesso'),
+        type('submitFiles', 'set-submit-files', 'File uploads', 'Files go through Canvas’s own upload, with progress, and a clear error if a step stalls.'),
+        type('submitText', 'set-submit-text', 'Text entry', 'Plain text; blank lines become paragraphs. Formatting, images and links in the text stay a Canvas job.'),
+        type('submitUrl', 'set-submit-url', 'Website URLs', 'A link to your work, such as a shared document.')),
+      h('p', { class: 'faint set-note' }, 'You always confirm before anything is sent, and Gesso only says "Submitted" once Canvas shows the new attempt with exactly what you sent.'));
+  }
+
+  /** Settings → Themes (`#/settings/themes`). */
+  function themesPage(/** @type {any} */ state) {
+    const page = h('div', { class: 'settings-page fade-in' },
+      pageTabs('themes'),
+      Gesso.themeEditor.appearancePanel(state),
+      Gesso.themeEditor.customPanel(state));
+    revealSection(page);
+    return page;
+  }
+
   function render(/** @type {any} */ state) {
+    if (pageOf(Gesso.router.parse()) === 'themes') return themesPage(state);
     const s = state.settings;
     const courses = Gesso.derive.sortedCourses(state.data);
     const hidden = courses.filter((/** @type {any} */ c) => (s.hiddenCourses || []).includes(c.id));
@@ -160,9 +207,9 @@
     const isMac = /Mac/.test(navigator.platform || navigator.userAgent);
 
     const page = h('div', { class: 'settings-page fade-in' },
+      pageTabs('general'),
       sectionIndex(),
-      Gesso.themeEditor.appearancePanel(state),
-      Gesso.themeEditor.customPanel(state),
+      Gesso.themeEditor.summaryPanel(state),
 
       ui.panel({ title: 'Dashboard', icon: 'home', id: 'set-dashboard' },
         row('Open to', 'What Canvas shows when you open it from the toolbar or the bare address. The Dashboard link always goes to the dashboard.',
@@ -195,15 +242,7 @@
 
       recordingsPanel(s),
 
-      ui.panel({ title: 'Submitting', icon: 'upload', id: 'set-submit' },
-        row('Submit from Gesso',
-          'Adds "Submit" to assignments that take file uploads. Files go through Canvas’s own upload, and Gesso only says "Submitted" once Canvas shows the new attempt with exactly your files. Off by default; "Submit in Canvas" always works.',
-          h('label', { class: 'switch' }, check('set-submit-files', !!s.submitFiles, (on) => update({ submitFiles: on })), h('span', { class: 'sr-only' }, 'Submit files from Gesso')))),
-
-      ui.panel({ title: 'Experimental', icon: 'sparkles', id: 'set-experimental', subtitle: 'Features not yet verified against real Canvas. Off by default.' },
-        row('Text and website-URL submission',
-          'Adds text-entry and website-URL submission to "Submit". Each one is checked by re-reading it from Canvas, but neither has been verified with a real submission yet. Leave it off for anything that matters; "Submit in Canvas" always works.',
-          h('label', { class: 'switch' }, check('set-exp-submit', !!s.experimentalSubmit, (on) => update({ experimentalSubmit: on })), h('span', { class: 'sr-only' }, 'Submit text and website URLs from Gesso (experimental)')))),
+      submitPanel(s),
 
       ui.panel({ title: 'Keyboard', icon: 'grid', id: 'set-keys' },
         row('Shortcuts', `${isMac ? '⌘K' : 'Ctrl+K'} opens the command palette; g then d, a, c, g, o or s goes to a page.`,

@@ -1,7 +1,9 @@
 // @ts-check
 /**
- * Settings → Appearance: the theme gallery (a live mini preview of each
- * theme), mode, accent, course colors, density, and the custom theme editor.
+ * Settings → Themes (`#/settings/themes`): the theme gallery (a live mini
+ * preview of each theme), seasonal options, mode, accent, course colors,
+ * decorations, import/export and the custom theme editor. The main Settings
+ * page shows a short summary (`summaryPanel`: theme, mode, density).
  *
  * The settings view is stateless (rebuilt on every store change), so every
  * control writes settings right away. Colors and sliders preview live while
@@ -235,13 +237,45 @@
   const paletteStrip = (/** @type {any} */ t) => h('span', { class: 'pstrip', 'aria-hidden': 'true' },
     [1, 2, 3, 4, 5, 6, 7, 8].map((i) => h('span', { class: 'pstrip__c', style: { background: t[`chart-${i}`] } })));
 
+  /** The theme showing now, by name ("Harbor", "Winter", or the custom theme's name). */
+  const themeName = (/** @type {any} */ s) => { const id = T.activeId(s); return id === 'custom' ? (s.customTheme?.name || 'Custom') : T.byId(id).name; };
+
+  /**
+   * Settings (main page) → Appearance: a short summary (the theme
+   * showing, mode, density) with a link to the Themes page, where the gallery,
+   * the custom editor, seasonal options and import/export live.
+   * @param {any} state
+   */
+  function summaryPanel(state) {
+    const s = state.settings;
+    const active = T.activeId(s);
+    const t = T.resolve(s);
+    const now = T.schedule(new Date());
+    const el = ui.panel({ title: 'Appearance', icon: 'sparkles', id: 'set-look' },
+      h('div', { class: 'set-line look' },
+        h('span', { class: 'look__preview' }, miniPreview(t, { thumb: active === 'custom' && !!s.customTheme?.image, motif: s.decorations !== false && active !== 'custom' ? T.byId(active).motif : undefined })),
+        h('div', { class: 'set-line__text' },
+          h('span', { class: 'set-line__label' }, `Theme: ${themeName(s)}`),
+          h('span', { class: 'set-hint' }, s.seasonal
+            ? `Changing with the seasons: ${now.name} until ${fmtDay.format(now.until)}.`
+            : 'Themes, accent color, course colors, seasonal themes, the custom theme editor and theme files are on the Themes page.'),
+          h('span', { class: 'look__strip' }, paletteStrip(t))),
+        h('div', { class: 'set-line__control' },
+          h('a', { class: 'btn', href: Gesso.router.href('/settings/themes'), 'data-fkey': 'set-themes-link' }, 'Change theme', icon('chevronRight', { size: 13 })))),
+      row('Mode', 'Every theme has a dark and a light version.', segmented('set-theme', 'Mode', modeOf(s), [['dark', 'Dark'], ['light', 'Light']], (v) => update({ theme: v }))),
+      row('Density', 'Compact fits more rows on screen.',
+        segmented('set-density', 'Density', s.density, [['comfortable', 'Comfortable'], ['compact', 'Compact']], (v) => update({ density: v }))));
+    afterMount(el, s);
+    return el;
+  }
+
   /** @param {any} state */
   function appearancePanel(state) {
     const s = state.settings;
     const custom = T.activeId(s) === 'custom';
     const t = T.resolve(s);
     const el = ui.panel({
-      title: 'Appearance', icon: 'sparkles', id: 'set-appearance',
+      title: 'Themes', icon: 'sparkles', id: 'set-appearance',
       actions: h('button', { class: 'btn btn--sm', type: 'button', 'data-fkey': 'set-theme-import', onClick: () => importTheme(s) }, icon('upload', { size: 13 }), 'Import theme…'),
     },
       h('div', { class: 'set-block' },
@@ -258,9 +292,7 @@
         h('div', { class: 'set-inline' },
           s.courseColors === 'theme' && paletteStrip(t),
           segmented('set-course-colors', 'Course colors', s.courseColors === 'theme' ? 'theme' : 'canvas', [['canvas', 'Canvas'], ['theme', 'Theme palette']], (v) => update({ courseColors: v })))),
-      decorationsRow(s),
-      row('Density', 'Compact fits more rows on screen.',
-        segmented('set-density', 'Density', s.density, [['comfortable', 'Comfortable'], ['compact', 'Compact']], (v) => update({ density: v }))));
+      decorationsRow(s));
     afterMount(el, s);
     return el;
   }
@@ -653,5 +685,5 @@
     });
   }
 
-  Gesso.themeEditor = { appearancePanel, customPanel, miniPreview, importText, processImage };
+  Gesso.themeEditor = { summaryPanel, appearancePanel, customPanel, miniPreview, importText, processImage, themeName };
 })();

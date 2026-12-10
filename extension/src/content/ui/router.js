@@ -20,7 +20,8 @@
  *   /#/calendar/month/2026-11              …month
  *   /#/calendar/agenda/2026-11-18          …14-day agenda from that date
  *   /#/grades                              grade analytics
- *   /#/settings                            settings
+ *   /#/settings[?section=recordings]       settings, General page (scrolled to a section)
+ *   /#/settings/themes                     settings, Themes page
  *   /#/debug                               diagnostics: load timing, item date provenance, past-term dates
  *   /#/open?path=/courses/1/…[&hint=announcement]
  *       Deep link from a native Canvas URL (used by the floating launcher);
@@ -41,7 +42,7 @@
     { name: 'debug', re: /^\/debug\/?$/, keys: [] },
     { name: 'calendar', re: /^\/calendar(?:\/(week|month|agenda)(?:\/(\d{4}-\d{2}(?:-\d{2})?))?)?\/?$/, keys: ['view', 'date'] },
     { name: 'grades', re: /^\/grades\/?$/, keys: [] },
-    { name: 'settings', re: /^\/settings\/?$/, keys: [] },
+    { name: 'settings', re: /^\/settings(?:\/(themes))?\/?$/, keys: ['tab'] },
   ];
 
   /** @returns {Route} */

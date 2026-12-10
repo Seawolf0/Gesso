@@ -27,9 +27,20 @@
  *     display:none, visibility:hidden or opacity 0. The root must have a
  *     nonzero size, the shadow root must have styles, and the app frame must
  *     be styled (display: grid). The current view must have content with
- *     height, and the middle of the window must hit the root. Failures are
- *     logged by name, then one automatic reload (2-minute cooldown), then the
- *     error card. "Verified visible" is logged only when every check passed.
+ *     height, and the middle of the window must hit the root (the root itself
+ *     or anything in its shadow root). "Verified visible" is logged only when
+ *     every check passed.
+ *  4. **Only real failures, only in a visible tab.** A hidden
+ *     tab isn't laid out or painted reliably, so nothing is verified and
+ *     nothing reloads while hidden: the check waits until the tab is shown,
+ *     then runs once. Another copy of Gesso on top (also one that shares this
+ *     script context, and so this copy's token) isn't a failure: the older
+ *     copy stands down. A lookalike element is hidden. A root hidden by a
+ *     style is forced visible before anything else is tried.
+ *  5. **Never lose input.** Every automatic reload goes through `recover()`:
+ *     if a Submit section has unsaved input or an upload running (in any
+ *     copy), it doesn't reload but shows a banner with a Reload button.
+ *     Otherwise one reload (2-minute cooldown), then the error card.
  *
  * Also: health checks on return (visibilitychange, pageshow incl.
  * back/forward cache, focus, online, resume), a dead-extension card, an
@@ -56,6 +67,14 @@
   let remounts = [];
   let cardShown = '';
   let interval = 0;
+  /** Set when a check had to wait for the tab to be shown: what to verify then. */
+  let pending = '';
+  /** This copy found another copy showing Gesso at startup and left the page to it. */
+  let stoodAside = false;
+  /** This copy's own takeover module (a newer copy in the same script context replaces Gesso.takeover). */
+  /** @type {any} */
+  let takeoverRef = null;
+  const hiddenTab = () => document.visibilityState === 'hidden';
   /** @type {Array<() => void>} */
   const unlisten = [];
 
@@ -102,6 +121,13 @@
     if (retired) return true;
     const msg = String(err?.message || err || '');
     if (STALE_CONTEXT.test(msg) || !extensionAlive()) {
+      const unsaved = unsavedWork();
+      if (unsaved) {
+        // The card would cover the input; a banner leaves it usable.
+        if (!document.querySelector('[data-health-banner]')) record(`extension context unavailable (${where}: ${msg.slice(0, 120) || 'runtime gone'})`, `banner instead of the card: ${unsaved}`);
+        showBanner({ title: 'The extension was updated or restarted', body: `Reload to continue, after you’ve copied what you need: there’s ${unsaved}.` });
+        return true;
+      }
       record(`extension context unavailable (${where}: ${msg.slice(0, 120) || 'runtime gone'})`, 'asked to reload');
       showCard(EXTENSION_CARD);
       return true;
@@ -167,12 +193,90 @@
 
   const RENDER_CARD = { kind: 'render', title: 'Gesso couldn’t redraw this page', body: 'Reload to start it again, or use classic Canvas for now.' };
 
+  // ---------------------------------------------------------------------------
+  // Unsaved work: never reload over it
+  // ---------------------------------------------------------------------------
+
   /**
-   * One automatic reload per 2 minutes; within that, the card instead (so a
-   * page that's broken after a reload doesn't loop).
-   * @param {string} why  @param {{ kind: string, title: string, body: string, detail?: string }} card
+   * What would be lost by a reload: unsaved input in a Submit section or an
+   * upload in progress ('' if nothing). Asks every copy in this script context
+   * (`Gesso.unsavedWork`, a shared set of checks), then the page itself, where
+   * a Submit section in another copy marks itself with `data-unsaved`.
    */
-  function reloadOrCard(why, card) {
+  function unsavedWork() {
+    for (const fn of /** @type {Set<() => string>} */ (Gesso.unsavedWork || new Set())) {
+      try { const d = fn(); if (d) return d; } catch { /* a check's problem */ }
+    }
+    for (const n of document.querySelectorAll(`[${Gesso.own.attr}]`)) {
+      const marked = /** @type {HTMLElement} */ (n).shadowRoot?.querySelector('[data-unsaved]');
+      if (marked) return marked.getAttribute('data-unsaved') || 'unsaved input in a Submit section';
+    }
+    return '';
+  }
+
+  /**
+   * A non-blocking banner at the bottom of the window (inline styles, in
+   * <body>, so it shows even when the app's root or styles are the problem).
+   * @param {{ title: string, body: string, detail?: string }} o
+   */
+  function showBanner({ title, body, detail }) {
+    if (retired) return;
+    document.querySelectorAll('[data-health-banner]').forEach((b) => b.remove());
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
+    const dark = (ctx?.host.getAttribute('data-theme') || 'dark') !== 'light';
+    const el = (/** @type {string} */ tag, /** @type {Record<string,string>} */ styles = {}, /** @type {string} */ text = '') => {
+      const n = document.createElement(tag);
+      if (text) n.textContent = text;
+      for (const [k, v] of Object.entries(styles)) n.style.setProperty(k, v);
+      return n;
+    };
+    const wrap = el('div', { position: 'fixed', left: '50%', bottom: '16px', transform: 'translateX(-50%)', 'z-index': '2147483000', width: 'min(620px, calc(100vw - 32px))',
+      padding: '14px 16px', 'border-radius': '12px', 'box-sizing': 'border-box', 'font-family': '-apple-system, BlinkMacSystemFont, system-ui, sans-serif', 'font-size': '14px',
+      background: dark ? '#1b1f27' : '#ffffff', color: dark ? '#e9ecf2' : '#12151b', border: `1px solid ${dark ? '#8a6d2f' : '#c9a24a'}`, 'box-shadow': '0 12px 40px rgba(0,0,0,.35)',
+      display: 'flex', gap: '12px', 'align-items': 'flex-start', 'flex-wrap': 'wrap' });
+    wrap.setAttribute('data-health-banner', '');
+    wrap.setAttribute('role', 'alert');
+    Gesso.own.add(wrap);
+    const text = el('div', { flex: '1 1 300px', 'min-width': '0' });
+    text.append(el('p', { margin: '0 0 4px', 'font-weight': '650' }, title), el('p', { margin: '0', 'line-height': '1.45', color: dark ? '#b8c0cc' : '#4a5262' }, body));
+    if (detail) text.append(el('p', { margin: '6px 0 0', 'font-size': '12px', color: dark ? '#8f98a8' : '#646d7e', 'overflow-wrap': 'anywhere' }, detail));
+    const btn = (/** @type {string} */ label, /** @type {boolean} */ primary) => {
+      const b = /** @type {HTMLButtonElement} */ (el('button', { height: '32px', padding: '0 14px', 'border-radius': '8px', font: 'inherit', 'font-weight': '600', cursor: 'pointer',
+        border: primary ? '0' : `1px solid ${dark ? '#3a4252' : '#cfd5de'}`, background: primary ? '#8b9cff' : 'transparent', color: primary ? '#0b0d12' : 'inherit' }, label));
+      b.type = 'button';
+      return b;
+    };
+    const reload = btn('Reload', true);
+    reload.setAttribute('data-health-banner-reload', '');
+    reload.addEventListener('click', () => api.reload('banner: Reload'));
+    const dismiss = btn('Dismiss', false);
+    dismiss.addEventListener('click', () => wrap.remove());
+    const row = el('div', { display: 'flex', gap: '8px', 'align-items': 'center' });
+    row.append(reload, dismiss);
+    wrap.append(text, row);
+    parent.append(wrap);
+  }
+
+  /**
+   * The one way to an automatic reload. Never in a hidden tab (it checks
+   * again when the tab is shown), never over unsaved work (a banner
+   * instead), at most once per 2 minutes (then the card).
+   * @param {string} why  @param {{ kind: string, title: string, body: string, detail?: string }} card
+   * @returns {'deferred'|'banner'|'reload'|'card'}
+   */
+  function recover(why, card) {
+    if (hiddenTab()) {
+      if (!pending) record(why, 'no reload in a hidden tab; checking again when it’s shown');
+      pending = pending || why;
+      return 'deferred';
+    }
+    const unsaved = unsavedWork();
+    if (unsaved) {
+      record(why, `not reloading: ${unsaved}`);
+      showBanner({ title: 'Gesso hit a display problem', body: `It didn’t reload the page because there’s ${unsaved}. Finish or copy it, then reload.`, detail: why });
+      return 'banner';
+    }
     let last = 0;
     try { last = Number(sessionStorage.getItem(RELOAD_KEY) || 0); } catch { /* ignore */ }
     if (Date.now() - last > RELOAD_COOLDOWN_MS) {
@@ -222,11 +326,32 @@
       else if (main.getBoundingClientRect().height < 1) problems.push('the current view has no height');
     }
     if (!problems.length && innerWidth > 0 && innerHeight > 0) {
-      const hit = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-      if (hit !== host && !(hit && host.contains(hit))) problems.push(`the middle of the window shows ${describe(hit)}`);
+      const hit = centerHit(host);
+      if (hit !== true) problems.push(`the middle of the window shows ${describe(hit)}`);
     }
     return problems;
   }
+
+  /**
+   * What's in the middle of the window: `true` when it's Gesso's. The page's
+   * hit test stops at a shadow host, so our root itself counts, and so does
+   * anything the shadow root's own hit test finds inside it.
+   * @param {HTMLElement} host @returns {true|Element|null}
+   */
+  function centerHit(host) {
+    const x = innerWidth / 2;
+    const y = innerHeight / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (hit === host || (hit && host.contains(hit))) return true;
+    const sh = host.shadowRoot;
+    try { const inner = sh?.elementFromPoint?.(x, y); if (inner && sh?.contains(inner)) return true; } catch { /* no shadow hit test */ }
+    return hit;
+  }
+
+  /** Another element with our root's id (another copy's root, or a lookalike). */
+  const sameId = (/** @type {HTMLElement} */ host, /** @type {Element|null} */ n) => !!n && n !== host && n.id === host.id;
+  /** When a copy mounted (takeover.mount stamps it); 0 = unknown (an older Gesso). */
+  const born = (/** @type {Element} */ n) => Number(n.getAttribute('data-gesso-born')) || 0;
 
   /**
    * Let the remount settle. Not requestAnimationFrame: it never fires in a
@@ -236,20 +361,59 @@
   const afterLayout = () => new Promise((r) => setTimeout(r, 80));
 
   /**
-   * Verify `host` shows the app; on failure, reload once or show the card.
+   * Verify `host` shows the app. In a hidden tab nothing is checked: the
+   * check runs once when the tab is shown. On a real failure: another copy
+   * on top → this copy stands down; a lookalike on top → hidden; the root
+   * hidden by a style → forced visible; then `recover()`.
    * @param {HTMLElement} host @param {string} what
-   * @returns {Promise<boolean>}
+   * @returns {Promise<boolean>} false only for a real failure that went to recover()
    */
   async function verify(host, what) {
+    if (hiddenTab()) return defer(what);
     await afterLayout();
     if (retired) return true; // stood down meanwhile: the newer copy is checked separately
-    const problems = visibilityProblems(host);
+    if (hiddenTab()) return defer(what);
+    let problems = visibilityProblems(host);
     if (!problems.length) {
       record(what, 'verified visible');
       return true;
     }
-    reloadOrCard(`${what}: verification failed (${problems.join('; ')})`, RENDER_CARD);
-    return false;
+    // Another copy of Gesso is in the page (its guard may be what hides this root): the newer one wins.
+    const other = otherRoot();
+    if (other) { retire(other, `${what}; another copy of Gesso is in the page`); return true; }
+    // Something else wearing our root's id is on top (an older copy's leftover, a lookalike): hide it.
+    const hit = centerHit(host);
+    if (hit !== true && sameId(host, hit)) {
+      /** @type {HTMLElement} */ (hit).style.setProperty('display', 'none', 'important');
+      record(`${what}: ${describe(hit)} (not this copy’s root) covered the window`, 'hid it');
+      problems = visibilityProblems(host);
+    }
+    // The root hidden by a style (a page rule, a stray inline style): force it visible.
+    if (problems.some((p) => /^the root (is display:none|is visibility:hidden|has opacity 0|is \d+×\d+ px)/.test(p))) {
+      host.style.setProperty('display', 'block', 'important');
+      host.style.setProperty('visibility', 'visible', 'important');
+      host.style.setProperty('opacity', '1', 'important');
+      const before = problems.join('; ');
+      problems = visibilityProblems(host);
+      if (!problems.length) { record(`${what}: ${before}`, 'repaired (forced the root visible); verified visible'); return true; }
+    }
+    if (!problems.length) { record(what, 'verified visible'); return true; }
+    return recover(`${what}: verification failed (${problems.join('; ')})`, RENDER_CARD) === 'deferred';
+  }
+
+  /** Remember a check for when the tab is shown (logged once). */
+  function defer(/** @type {string} */ what) {
+    if (!pending) record(what, 'check deferred until the tab is visible');
+    pending = pending || what;
+    return true;
+  }
+
+  /** Run the check that waited for the tab to be shown (once). */
+  function runPending(/** @type {string} */ reason) {
+    if (!pending || !ctx || retired || hiddenTab()) return;
+    const what = pending;
+    pending = '';
+    verify(ctx.host, `${what} (checked when the tab was shown: ${reason})`);
   }
 
   // ---------------------------------------------------------------------------
@@ -257,17 +421,30 @@
   // ---------------------------------------------------------------------------
 
   /**
-   * Another Gesso root in the page from a newer copy of the content script?
-   * A genuine copy's root has its own shadow root and its own copy token
-   * (Gesso.own). An element that merely copies our id, or our token, is a
-   * foreign injection (the hider deals with it), not a reason to stand down.
+   * Another Gesso root in the page from a NEWER copy of the content script?
+   * A genuine copy's root has its own shadow root and is either one of ours
+   * (`Gesso.own`: a newer copy that runs in this same script context shares
+   * the namespace, so its token and its node set are this copy's) or
+   * carries another copy's token. Newer = mounted later (`data-gesso-born`,
+   * stamped since 1.4a): a root without the stamp comes from an older Gesso,
+   * so it's older than this copy. (A root of ours without a stamp only
+   * happens in the dev preview; then any copy counts as newer.) An element
+   * that merely copies our id or token isn't a copy (the hider deals with
+   * it).
    */
   function otherRoot() {
     if (!ctx) return null;
     const host = ctx.host;
-    return [...document.querySelectorAll(`#${CSS.escape(host.id)}`)].find((n) => n !== host
-      && !!/** @type {HTMLElement} */ (n).shadowRoot
-      && !!n.getAttribute(Gesso.own.attr) && n.getAttribute(Gesso.own.attr) !== Gesso.own.token) || null;
+    const mine = born(host);
+    return [...document.querySelectorAll(`#${CSS.escape(host.id)}`)].find((n) => {
+      if (n === host || !/** @type {HTMLElement} */ (n).shadowRoot) return false;
+      const token = n.getAttribute(Gesso.own.attr);
+      const copy = Gesso.own.has(n) || (!!token && token !== Gesso.own.token);
+      if (!copy) return false;
+      const theirs = born(n);
+      if (!mine) return true;
+      return theirs > mine; // 0 (no stamp) is never newer
+    }) || null;
   }
 
   /** This copy stops everything and leaves the page to the newer copy. */
@@ -279,20 +456,29 @@
     clearInterval(interval);
     unlisten.splice(0).forEach((f) => f());
     if (ctx.host.isConnected) ctx.host.remove();
-    Gesso.takeover?.removeGuard?.(); // this copy's guard would hide the newer copy's root
+    document.querySelectorAll('[data-health-banner]').forEach((b) => { if (Gesso.own.has(b)) b.remove(); });
+    (takeoverRef || Gesso.takeover)?.removeGuard?.(); // this copy's guard would hide the newer copy's root
     try { ctx.onRetire?.(); } catch { /* best effort */ }
     record(`a newer copy of Gesso took over the page (${trigger}; extension likely rebuilt or updated)`, 'this copy stood down');
-    // The newer copy should be showing something shortly. If not, reload once.
-    setTimeout(() => {
+    // The newer copy should be showing something shortly (checked in a visible tab). If not, reload once.
+    const check = () => {
       if (!other.isConnected) return; // replaced again: whoever is there now is in charge
+      if (hiddenTab()) { // not now: once the tab is shown, after the same grace
+        const onShow = () => { if (hiddenTab()) return; document.removeEventListener('visibilitychange', onShow); setTimeout(check, NEWER_COPY_GRACE_MS); };
+        document.addEventListener('visibilitychange', onShow);
+        return;
+      }
       const problems = visibilityProblems(/** @type {HTMLElement} */ (other));
       if (problems.length) reloadOrCardRetired(`the newer copy isn’t showing anything after ${NEWER_COPY_GRACE_MS / 1000} s (${problems.join('; ')})`);
       else record('the newer copy is showing Gesso', 'verified visible');
-    }, NEWER_COPY_GRACE_MS);
+    };
+    setTimeout(check, NEWER_COPY_GRACE_MS);
   }
 
-  /** A retired copy can't show cards in its own (detached) root; it can still reload once. */
+  /** A retired copy can't show cards in its own (detached) root; it can still reload once (never over unsaved work). */
   function reloadOrCardRetired(/** @type {string} */ why) {
+    const unsaved = unsavedWork();
+    if (unsaved) { record(why, `not reloading: ${unsaved}`); return; }
     let last = 0;
     try { last = Number(sessionStorage.getItem(RELOAD_KEY) || 0); } catch { /* ignore */ }
     if (Date.now() - last > RELOAD_COOLDOWN_MS) {
@@ -329,6 +515,22 @@
     //    10 s guard against rapid repeats; inside it, attach the root just to
     //    show the card (a card in a detached root would never be seen).
     if (!extensionAlive()) {
+      // Not in a hidden tab (it's looked at again when shown), and never over unsaved work:
+      // then the root goes back only so the user can see and copy it, with a banner.
+      if (hiddenTab()) {
+        if (!pending) record(`${cause}, and the extension context is gone`, 'no reload in a hidden tab; checking again when it’s shown');
+        pending = pending || cause;
+        watch();
+        return false;
+      }
+      const unsaved = unsavedWork();
+      if (unsaved) {
+        record(`${cause}, and the extension context is gone`, `not reloading: ${unsaved}`);
+        (document.body || document.documentElement)?.append(host);
+        showBanner({ title: 'The extension was updated or restarted', body: `Gesso didn’t reload the page because there’s ${unsaved}. Copy what you need, then reload.` });
+        watch();
+        return false;
+      }
       let last = 0;
       try { last = Number(sessionStorage.getItem(DEAD_RELOAD_KEY) || 0); } catch { /* ignore */ }
       if (Date.now() - last > 10_000) {
@@ -348,7 +550,7 @@
     remounts = remounts.filter((t) => now - t < 60_000);
     if (remounts.length >= MAX_REMOUNTS_PER_MIN) {
       record(`${cause}; ${remounts.length} remounts in a minute`, 'stopped remounting');
-      reloadOrCard('the page keeps being replaced', { kind: 'loop', title: 'Canvas keeps replacing this page', body: 'Something on the page keeps removing Gesso. Reload, or use classic Canvas for now.', detail: `Last: ${cause}` });
+      recover('the page keeps being replaced', { kind: 'loop', title: 'Canvas keeps replacing this page', body: 'Something on the page keeps removing Gesso. Reload, or use classic Canvas for now.', detail: `Last: ${cause}` });
       return false;
     }
     remounts.push(now);
@@ -400,18 +602,26 @@
     if (!ctx || retired) return;
     const other = otherRoot();
     if (other) { retire(other, reason); return; }
-    if (!extensionAlive()) { noteError(new Error('runtime unavailable'), reason); return; }
+    if (!extensionAlive()) {
+      // A replacement noticed while hidden left the root out: decide now, in a visible tab.
+      if (!hiddenTab() && (!ctx.host.isConnected || ctx.host.parentElement !== document.body)) { pending = ''; ensureMounted(reason); }
+      else noteError(new Error('runtime unavailable'), reason);
+      return;
+    }
     if (cardShown === 'extension') hideCard();
     if (!ensureMounted(reason)) return;
+    if (hiddenTab()) return; // (focus/online can fire in a background tab) nothing is checked until it's shown
     if (!ctx.isHealthy()) {
       record(`app frame or view missing on ${reason}`, 're-rendering');
       try { ctx.rerender(); } catch (err) { Gesso.log.error('Re-render failed', err); }
       if (!ctx.isHealthy()) {
-        reloadOrCard(`app still missing after re-render (${reason})`, RENDER_CARD);
+        recover(`app still missing after re-render (${reason})`, RENDER_CARD);
         return;
       }
     }
     if (ctx.isStale()) ctx.onStale();
+    if (pending === STARTUP) { pending = ''; verifyStartup(); }
+    else runPending(reason);
   }
 
   // ---------------------------------------------------------------------------
@@ -420,8 +630,10 @@
 
   /** @param {HealthCtx} c */
   function install(c) {
+    if (stoodAside) { try { c.onRetire?.(); } catch { /* best effort */ } return; } // another copy has the page
     ctx = c;
     retired = false;
+    takeoverRef = Gesso.takeover;
     if (document.body) document.body.dataset.gessoBody = '1';
     watch();
     unlisten.splice(0).forEach((f) => f());
@@ -445,29 +657,91 @@
     }, 3000);
   }
 
+  const STARTUP = 'startup';
+
   /**
    * Startup counts too (called by app.js after the first paint): if it isn't
-   * visible, reload once, then the card. A healthy start resets the cooldown.
+   * visible, the same steps as a remount (`verify`). In a background tab it
+   * waits until the tab is shown. A healthy start resets the cooldown and
+   * isn't logged.
    */
   async function verifyStartup() {
-    if (!ctx) return;
+    if (!ctx || retired) return;
+    if (hiddenTab()) { pending = pending || STARTUP; return; }
     await afterLayout();
     if (!ctx || retired) return;
-    const problems = visibilityProblems(ctx.host);
-    if (problems.length) reloadOrCard(`not visible after startup (${problems.join('; ')})`, RENDER_CARD);
-    else { try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* ignore */ } }
+    if (hiddenTab()) { pending = pending || STARTUP; return; }
+    if (!visibilityProblems(ctx.host).length) { try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* ignore */ } return; }
+    verify(ctx.host, 'not visible after startup');
+  }
+
+  /**
+   * Startup watchdog (main.js, right after mounting): if this copy
+   * hasn't painted 10 s later, reload once, then the startup error screen.
+   * But not in a hidden tab (it looks again 3 s after the tab is shown), not
+   * when another copy is showing Gesso (this copy steps aside), and never over
+   * unsaved work (a banner).
+   * @param {{ host: HTMLElement, shadow: ShadowRoot }} mounted
+   * @param {{ onFatal: (err: Error) => void, delayMs?: number }} o
+   */
+  function startupWatchdog(mounted, { onFatal, delayMs = 10_000 }) {
+    const KEY = 'gesso.startupReloadAt';
+    const painted = () => !!(mounted.shadow.querySelector('.app') || mounted.shadow.querySelector('.fatal'));
+    const why = 'nothing painted 10 s after Gesso mounted';
+    let deferredLogged = false;
+    const check = () => {
+      if (painted() || retired || stoodAside) return;
+      if (hiddenTab()) {
+        if (!deferredLogged) { deferredLogged = true; record(why, 'check deferred until the tab is visible'); }
+        const onShow = () => { if (hiddenTab()) return; document.removeEventListener('visibilitychange', onShow); setTimeout(check, 3000); };
+        document.addEventListener('visibilitychange', onShow);
+        return;
+      }
+      // Another copy (e.g. the one this rebuild was meant to replace) is showing Gesso: leave the page to it.
+      const showing = [...document.querySelectorAll(`#${CSS.escape(mounted.host.id)}`)]
+        .find((n) => n !== mounted.host && /** @type {HTMLElement} */ (n).shadowRoot && !visibilityProblems(/** @type {HTMLElement} */ (n)).length);
+      if (showing) {
+        stoodAside = true;
+        mounted.host.remove();
+        record(`${why}, but another copy of Gesso is showing`, 'this copy stepped aside (no reload)');
+        return;
+      }
+      const unsaved = unsavedWork();
+      if (unsaved) {
+        record(why, `not reloading: ${unsaved}`);
+        showBanner({ title: 'Gesso didn’t finish starting', body: `It didn’t reload the page because there’s ${unsaved}. Finish or copy it, then reload.` });
+        return;
+      }
+      let last = 0;
+      try { last = Number(sessionStorage.getItem(KEY) || 0); } catch { /* ignore */ }
+      if (Date.now() - last > RELOAD_COOLDOWN_MS) {
+        try { sessionStorage.setItem(KEY, String(Date.now())); } catch { /* ignore */ }
+        record(why, 'reloading the page (once)');
+        api.reload(why);
+      } else {
+        record(`${why}, again`, 'startup error screen');
+        onFatal(new Error('Gesso didn’t finish starting (twice in a row).'));
+      }
+    };
+    setTimeout(check, delayMs);
   }
 
   const api = {
-    install, ensureMounted, onReturn, noteError, extensionAlive, showCard, hideCard, record, events, clearEvents, visibilityProblems, verifyStartup,
+    install, ensureMounted, onReturn, noteError, extensionAlive, showCard, hideCard, showBanner, record, events, clearEvents, visibilityProblems, verifyStartup,
+    startupWatchdog, unsavedWork, recover,
     isRetired: () => retired,
+    /** What waits for the tab to be shown ('' = nothing). */
+    pending: () => pending,
     /** Replaceable in tests (location.reload can't be stubbed). */
     reload: (/** @type {string} */ why) => { Gesso.log.warn(`Reloading: ${why}`); location.reload(); },
     /** For tests: forget remount/reload history; optionally undo a stand-down. */
     _reset: (/** @type {{ unretire?: boolean }} */ { unretire = false } = {}) => {
       remounts = [];
       cardShown = '';
-      try { sessionStorage.removeItem(RELOAD_KEY); sessionStorage.removeItem(DEAD_RELOAD_KEY); } catch { /* ignore */ }
+      pending = '';
+      stoodAside = false;
+      document.querySelectorAll('[data-health-banner]').forEach((b) => b.remove());
+      try { sessionStorage.removeItem(RELOAD_KEY); sessionStorage.removeItem(DEAD_RELOAD_KEY); sessionStorage.removeItem('gesso.startupReloadAt'); } catch { /* ignore */ }
       if (unretire && retired && ctx) { const c = ctx; retired = false; install(c); }
       else if (!retired) watch();
     },
